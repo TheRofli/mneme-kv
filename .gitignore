@@ -1,0 +1,10 @@
+build/
+*.exe
+*.dll
+*.lib
+*.exp
+*.obj
+*.pdb
+*.bin
+*.so
+__pycache__/
