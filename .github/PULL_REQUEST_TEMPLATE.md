@@ -11,5 +11,5 @@ Describe what this PR changes and why.
 - [ ] If performance numbers were added or modified, raw hardware specs and reproduction commands are included (no fabricated or unmeasured numbers).
 - [ ] Documentation remains in English with valid local links.
 
-## License & Contributor Confirmation
-- [ ] I confirm that I have read [`CONTRIBUTING.md`](https://github.com/TheRofli/mneme-kv/blob/main/CONTRIBUTING.md) and [`LICENSE`](https://github.com/TheRofli/mneme-kv/blob/main/LICENSE), and that my contribution is original work submitted under the contributor grant in `CONTRIBUTING.md`.
+## License
+- [ ] I agree to license my contribution under the [MIT License](https://github.com/TheRofli/mneme-kv/blob/main/LICENSE).

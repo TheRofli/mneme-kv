@@ -1,78 +1,21 @@
-Source-Available Non-Commercial License (v1.0)
+MIT License
 
-Copyright (c) 2026 TheRofli. All rights reserved.
+Copyright (c) 2026 TheRofli
 
-This license governs use of the accompanying software, source code, binaries,
-patches, scripts, assets, and documentation (collectively, the "Software"). By
-downloading, accessing, building, modifying, using, or redistributing the
-Software, you agree to the terms of this License.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-1. Permitted Non-Commercial Uses
-Subject to the conditions of this License, TheRofli grants you a revocable,
-non-exclusive, royalty-free, worldwide license to:
-  (a) Download, install, build from source, and run the Software for personal,
-      academic, educational, research, evaluation, or other strictly
-      Non-Commercial purposes;
-  (b) Study, customize, modify, and create derivative works of the Software
-      for Non-Commercial purposes; and
-  (c) Share and redistribute unmodified or modified copies of the Software
-      (in source or binary form) solely for Non-Commercial purposes, provided
-      that you:
-        (i)   retain this License and the above copyright notice in full in
-              all copies or substantial portions of the Software;
-        (ii)  provide clear attribution to TheRofli and link to the original
-              repository; and
-        (iii) clearly mark any modified files as having been changed and
-              distribute your modifications under this same License (or terms
-              at least as restrictive regarding Commercial Use).
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-2. Prohibited Commercial Uses
-"Commercial Use" means any use, reproduction, modification, integration,
-distribution, or deployment intended primarily for or directed toward
-commercial advantage or monetary compensation, directly or indirectly.
-
-Without a separate, prior written commercial license signed by TheRofli, you
-may NOT:
-  (a) Sell, resell, rent, lease, sublicense, or otherwise charge a fee for
-      the Software or any derivative work thereof;
-  (b) Bundle, embed, or incorporate the Software or any derivative work into
-      any paid or commercial product, application, SDK, or hardware device;
-  (c) Offer or make available the Software or any derivative work as part of
-      a paid or commercial hosted service, SaaS, managed API, cloud inference
-      service, or paid support offering; or
-  (d) Redistribute the Software or any derivative work for commercial
-      exploitation or as part of a commercial distribution channel.
-
-3. Exclusive Reservation of Commercial Rights
-All commercial rights, including the exclusive right to grant commercial
-licenses, sell commercial distributions, or authorize commercial integrations
-of the Software, are reserved exclusively to TheRofli. To inquire about a
-separate written commercial license, please contact TheRofli via GitHub
-(https://github.com/TheRofli).
-
-4. Third-Party Components
-The Software may interoperate with, patch, or reference third-party open-source
-projects (such as llama.cpp) or third-party machine learning model weights.
-Those third-party components remain subject to their own respective licenses,
-which are not modified by this License. This License applies to the original
-code, patches, applications, benchmarks, assets, and documentation authored by
-TheRofli.
-
-5. No Trademark License
-This License does not grant permission to use the trade names, trademarks,
-service marks, or product names of TheRofli, except as required for reasonable
-and customary attribution under Section 1(c).
-
-6. Termination
-Your rights under this License terminate automatically without notice if you
-fail to comply with any of its terms. Upon termination, you must cease all use
-and distribution of the Software and destroy all copies in your possession.
-
-7. Disclaimer of Warranty and Limitation of Liability
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND NON-INFRINGEMENT. IN NO EVENT
-SHALL THEROFLI OR ANY COPYRIGHT HOLDER OR CONTRIBUTOR BE LIABLE FOR ANY CLAIM,
-DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR
-OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE
-OR OTHER DEALINGS IN THE SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -7,11 +7,11 @@
   <img src="https://img.shields.io/badge/SIMD-AVX2%20%2B%20F16C-18D860?style=for-the-badge&labelColor=111015" alt="AVX2 + F16C" />
   <img src="https://img.shields.io/badge/ABI-C99%20%2B%20PYTHON-FFB800?style=for-the-badge&labelColor=111015" alt="C99 + Python" />
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(CPU%20ONLY)-FF5722?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-NON--COMMERCIAL-EAE5D9?style=for-the-badge&labelColor=111015" alt="License: Non-Commercial" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="License: MIT" /></a>
 </p>
 
 <p align="center">
-  <b>Long-context LLM &amp; MoE inference (32K–256K tokens) on CPU with 5× less KV RAM — zero adapter training, works with any GGUF or Safetensors model.</b>
+  <b>Long-context LLM &amp; MoE inference (32K–256K tokens) on CPU with 5× less KV RAM — zero training, pure C++20/C99 ABI for standard GQA/MHA Transformer &amp; MoE architectures.</b>
 </p>
 
 ---
@@ -35,9 +35,9 @@ At `32K–256K` context lengths, dense KV caches consume tens of gigabytes of RA
 
 ---
 
-### Live Integration in `TheRofli/mnemonic v5.6.0`
+### Live Integration in `TheRofli/mnemonic v5.7.0`
 
-**`mneme-kv`** ships live inside **[`TheRofli/mnemonic`](https://github.com/TheRofli/mnemonic) `v5.6.0`** (the companion pure-CPU NVMe MoE engine & Windows desktop tray app):
+**`mneme-kv`** ships live inside **[`TheRofli/mnemonic`](https://github.com/TheRofli/mnemonic) `v5.7.0`** (the companion pure-CPU NVMe MoE engine & Windows desktop tray app):
 
 - **Auto-Enabled at `≥ 16K` Context:** Short `4K` sessions stay on lightweight stock RAM KV with zero NVMe slab overhead; contexts from **`16K` to `256K`** automatically engage **`mneme-kv`** (`20% RAM / 80% NVMe` default, selectable between `20/80`, `35/65`, `100% Pure-RAM Sparse`, or `Off` in `CFG`).
 - **Verified Live End-to-End Result (`MiniCPM5-15B-A2.5B`, `4T` CPU, `256K` Context):**
@@ -164,17 +164,12 @@ mneme-kv/
 ├── tests/test_mneme_kv.cpp          # 8 tests: Q4/Q8, Quest, FP64 parity, LRU/S3-FIFO, NVMe 0-diff, C ABI, batch causal, truncate
 ├── bench/bench_mneme_kv.cpp         # Live compiled benchmark suite
 ├── docs/BENCHMARKS.md               # Complete cross-architecture & live 256K benchmark tables
-├── CONTRIBUTING.md                  # Build/test workflow, benchmark submissions, & contributor terms
-└── LICENSE                          # Source-Available Non-Commercial License (v1.0)
+├── CONTRIBUTING.md                  # Build/test workflow & benchmark submissions
+└── LICENSE                          # MIT License
 ```
 
 ---
 
 ### License & Contributing
 
-**`mneme-kv`** is distributed under the **[Source-Available Non-Commercial License (v1.0)](LICENSE)** (`Copyright (c) 2026 TheRofli`):
-
-- **Permitted (Free):** Personal, academic, educational, and research use; downloading, building from source, customizing/modifying, and non-commercial redistribution with attribution.
-- **Restricted:** Commercial sale, resale, bundling into paid/commercial products or paid hosted/cloud services requires a separate written commercial license from **TheRofli**.
-
-Pull requests, bug reports, and verified hardware benchmarks are welcome — see **[CONTRIBUTING.md](CONTRIBUTING.md)** for build/test instructions, PR requirements, and contributor terms.
+**`mneme-kv`** is open-source software licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 TheRofli`). Pull requests, bug reports, and verified hardware benchmarks are welcome — see **[CONTRIBUTING.md](CONTRIBUTING.md)** for build/test instructions and PR guidelines.
