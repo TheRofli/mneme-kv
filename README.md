@@ -54,6 +54,7 @@ Measured on **AMD Ryzen 7 5800XT** (8C/16T AVX2) + **Samsung SSD 970 EVO Plus 1T
 | **Pure-RAM Sparse GQA** *(28L Qwen2.5-7B)* | `64K` | `572.0 ms/tok` | **`68.7 ms/tok`** | **`8.32×` faster** (`14.5 tok/s` attn ceiling) |
 | **Hybrid `20% RAM / 80% NVMe`** *(7B, `3 ms/L`)* | `128K` | `11.90 tok/s` *(Pure RAM)* | **`11.21 tok/s`** | **`94.2%` of RAM speed** (`+47.6%` vs sync Quest) |
 | **Hybrid `20% RAM / 80% NVMe`** *(MoE, `8 ms/L`)* | `128K` | `4.46 tok/s` *(Pure RAM)* | **`4.35 tok/s`** | **`97.4%` of RAM speed** (`~30–35 GB` RAM saved) |
+| **Live `llama.cpp` + `MiniCPM5-15B` (`4T` CPU)** | `256K` | `7.0 / 6.3 tok/s` (`12.45 / 9.17 GiB`) | **`11.9 tok/s` (`7.07 GiB`)** | **`+70–89%` faster, `-5.4 GiB` RAM, `100%` NIAH** |
 | **Precision & Integrity** *(`8/8` tests PASS)* | — | FP64 / Pure-RAM | **`5.84e-8` / `0.0`** | Bit-exact Direct I/O `25/75` roundtrip, batch causal, & truncate |
 
 ---
