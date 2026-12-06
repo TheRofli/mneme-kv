@@ -1,90 +1,74 @@
-<div align="center">
+<p align="center">
+  <img src="assets/hero-banner.svg" alt="mneme-kv — Zero-Training Sparse KV-Cache Engine for CPU + RAM + NVMe SSD" width="100%" />
+</p>
 
-# `mneme-kv`
+<p align="center">
+  <img src="https://img.shields.io/badge/C%2B%2B-20-2EE6C5?style=for-the-badge&labelColor=111015" alt="C++20" />
+  <img src="https://img.shields.io/badge/SIMD-AVX2%20%2B%20F16C-18D860?style=for-the-badge&labelColor=111015" alt="AVX2 + F16C" />
+  <img src="https://img.shields.io/badge/ABI-C99%20%2B%20PYTHON-FFB800?style=for-the-badge&labelColor=111015" alt="C99 + Python" />
+  <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(CPU%20ONLY)-FF5722?style=for-the-badge&labelColor=111015" alt="No GPU Required" />
+</p>
 
-**Zero-Training Sparse KV-Cache Engine for CPU + RAM + NVMe SSD**
-
-[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)](CMakeLists.txt)
-[![AVX2 + F16C](https://img.shields.io/badge/SIMD-AVX2%20%2B%20F16C-76B900)](src/avx2_kernels.cpp)
-[![ABI](https://img.shields.io/badge/ABI-C99%20%2B%20Python-3776AB)](include/mneme_kv/mneme_kv.h)
-[![NVMe](https://img.shields.io/badge/NVMe-OVERLAPPED%20%7C%20NO__BUFFERING-FF6F00)](src/nvme_async_store.cpp)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
-*Запуск длинноконтекстных LLM и MoE (`32K–128K+` токенов) без GPU для KV-кэша:*  
-**`5×` экономия RAM (`20% RAM / 80% NVMe`) при `94–97%` скорости чистого RAM** · **`4×–10.7×` ускорение внимания в чистом RAM** · **`0` обучения (работает с любой GGUF / Safetensors моделью)**
-
-</div>
+<p align="center">
+  <b>Long-context LLM &amp; MoE inference (32K–128K+ tokens) on CPU with 5× less KV RAM — zero adapter training, works with any GGUF or Safetensors model.</b>
+</p>
 
 ---
 
-## Как это работает (кратко и по делу)
+### How It Works
 
-На длинном контексте (`32K–128K`) плотный KV-кэш весит десятки гигабайт RAM и душит полосу памяти CPU. **`mneme-kv`** решает обе проблемы одновременно — **без обучения адаптеров и без GPU**:
+At `32K–128K` context lengths, dense KV caches consume tens of gigabytes of RAM and choke CPU memory bandwidth. **`mneme-kv`** solves both bottlenecks simultaneously with **zero training** and **no GPU**:
 
-```mermaid
-flowchart LR
-    H["Layer L: h_mid<br/>(после внимания, ДО FFN/MoE)"] --> SQ["SpecQ_Q4_Mid (8T AVX2)<br/>W_Q^(L+1) @ RMSNorm(h_mid)<br/>~0.10 мс · 0 обучения"]
-    SQ --> QI["Quest min/max Index в RAM<br/>(~3.1% объёма KV)<br/>выбор топ-12.5% страниц"]
-    QI --> CACHE{"Горячий пул RAM (20%)<br/>Sink + Recent + LRU/S3-FIFO"}
-    CACHE -- "93–95% RAM Hit" --> ATTN["Layer L+1: 8-ядерный<br/>AVX2 Sparse GQA Attention"]
-    CACHE -- "5–7% Miss" --> IO["Выделенный I/O-поток NVMe<br/>OVERLAPPED | NO_BUFFERING<br/>64 KiB чанки (80% на SSD)"]
-    IO -. "Асинхронное DMA-чтение<br/>пока CPU считает FFN/MoE слоя L (3–15 мс)" .-> ATTN
-```
+<p align="center">
+  <img src="assets/pipeline.svg" alt="SpecQ_Q4_Mid -> Quest RAM Index -> 20% RAM / 80% NVMe -> 8-Core AVX2 Sparse GQA" width="100%" />
+</p>
 
-### Устройство двухуровневого кэша (`20% RAM / 80% NVMe`)
-
-1. **Нарезка на неизменяемые `64 KiB` страницы:** каждые `32` токена упаковываются в единый `4 KiB`-выровненный блок (по умолчанию `4` KV-головы вместе = ровно `64 KiB`, что в **`2.5×`** быстрее на NVMe, чем чтение `16 KiB` по одной голове).
-2. **Мини-индекс всегда в RAM (`~3.1%` KV):** для каждой страницы в RAM постоянно лежат два вектора `K_min / K_max` (`Quest`, ICML'24). CPU точно отбирает нужные **`B = 12.5%`** страниц без единого обращения к диску.
-3. **Почему именно `20% RAM / 80% SSD` (колено Парето):**
-   - Первые `2` страницы (`sink`) и последние `4` (`recent`) прибиты в RAM навсегда. Остальная часть `20%` RAM — динамический пул.
-   - Соседние токены переиспользуют почти одно и то же рабочее ядро страниц (~`15–20%` контекста).
-   - Если урезать RAM ниже `B` (`10/90`) — рабочее ядро перестаёт влезать, начинается thrashing (`hit rate` падает с `93%` до `11–38%`).
-   - В точке **`20% RAM / 80% SSD`** (`R ≈ 1.5 × B`) ядро полностью влезает в RAM (**`93–95%` попаданий**), а оставшиеся **`5–7%` промахов** считываются с NVMe **асинхронно в фоне**, пока CPU вычисляет тяжёлый FFN/MoE предыдущего слоя. Простой на SSD падает почти до **0 мс**.
-   - Давать больше `20–25%` RAM бессмысленно — прирост скорости `< 0.5%`.
-   - При вытеснении из RAM страница пишется в NVMe-файл **ровно один раз** (KV-страницы неизменяемы → нулевая Write Amplification).
-4. **Адаптивный вытеснитель (`MNEME_KV_EVICT_AUTO`):**
-   - При `ram_cap ≥ 1.25 × B` (рабочая зона `15–25%` RAM) работает **`LRU`** (`+1.5..+2.4 п.п.` выше hit rate, `−30%` чтений SSD).
-   - Если память сжата в thrashing-зону (`ram_cap < 1.25 × B`) — движок сам переключается на **`S3-FIFO`** (защита от обвала `LRU`, в `3.5×–49×` выше hit rate).
-5. **Чисто RAM-режим (`ram_fraction = 1.0`):** диск не открывается вообще; 8-ядерное AVX2/F16C sparse GQA внимание ускоряет длинный контекст в RAM в **`4.2×–10.7×`**.
+1. **Immutable `64 KiB` Coalesced Pages:** Every `32` tokens across `4` KV heads pack into a single `4 KiB`-aligned `64 KiB` block — **`2.5×` faster** on NVMe Direct I/O (`0.876 GB/s`, `p50 = 0.97 ms`) than reading `16 KiB` per head.
+2. **Always-Resident Quest Index (`~3.1%` of KV RAM):** Stores per-page `K_min / K_max` bounding vectors (`Quest`, ICML'24) in RAM so the CPU selects the exact top **`B = 12.5%`** pages with zero disk lookups.
+3. **Why `20% RAM / 80% NVMe` Is the Pareto Sweet Spot:**
+   - First `2` sink pages and last `4` recent pages stay pinned in RAM; the dynamic pool holds `~15–20%` of the context — matching the natural working set shared across adjacent tokens (**`93–95%` RAM hit rate**).
+   - The remaining **`5–7%` misses** are predicted mid-layer (`SpecQ_Q4_Mid`, `~0.10 ms`) and fetched asynchronously via `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING` while the CPU computes Layer `L`'s FFN/MoE (`3–15 ms`), driving NVMe stall close to **`0 ms`**.
+   - Cold pages flush to NVMe **exactly once** (immutable pages → zero Write Amplification).
+4. **Adaptive Eviction (`MNEME_KV_EVICT_AUTO`):** Uses **`LRU`** inside the healthy working zone (`ram_cap ≥ 1.25 × B`, `+1.5–2.4 pp` higher hit rate, `-30%` SSD reads) and automatically switches to **`S3-FIFO`** under extreme memory starvation (`3.5×–49×` higher hit rate than LRU).
+5. **Pure-RAM Mode (`ram_fraction = 1.0`):** Never opens a disk file; 8-core AVX2/F16C sparse GQA attention accelerates long-context CPU attention by **`4.2×–10.7×`**.
 
 ---
 
-## Ключевые измеренные результаты
+### Verified Benchmarks
 
-Полная методика, доверительные интервалы и все таблицы — в [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Measured on **AMD Ryzen 7 5800XT** (8C/16T AVX2) + **Samsung SSD 970 EVO Plus 1TB NVMe** across `8` held-out `8,192`-token multi-domain documents and `24` Needle-in-a-Haystack (`NIAH`) probes. Full tables & ablations live in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 
-### 1. Качество на двух независимых архитектурах (`8` held-out документов `8 192` токенов + `24` NIAH)
-| Модель | Архитектура | Режим (`B = 12.5%`, `0` обучения) | Косинус `q̂_{L+1}` | `ΔPPL` vs Dense | NIAH (`24` теста) | RAM Hit (`20/80` LRU) |
+#### 1. Cross-Architecture Quality (`B = 12.5%`, Zero Training)
+
+| Model | Architecture | Mode | Cosine `q̂_{L+1}` | `ΔPPL` vs Dense | NIAH (`24` tests) | RAM Hit (`20/80`) |
 |---|---|---|---:|---:|---:|---:|
-| **`Qwen2.5-7B-Instruct`** | Dense GQA (`28L, 4 KV`) | `SpecQ_Q4_Mid` (`16 KiB` / `64 KiB`) | `0.9784` | **`+0.014` / `+0.050`** | **`100.0%` (`24/24`)** | **`93.9%`** |
-| **`IBM Granite-3.1-3B-A800M`** | 40-Expert MoE (`32L, top-8, 8 KV`) | `SpecQ_Q4_Mid` (`16 KiB` / `64 KiB`) | **`0.9873`** | **`+0.093`** *(лучше Quest!)* | **`100.0%` / `95.8%`** | **`93.0%`** |
+| **Qwen2.5-7B-Instruct** | Dense GQA (`28L, 4 KV`) | `SpecQ_Q4_Mid` (`16 / 64 KiB`) | `0.9784` | **`+0.014` / `+0.050`** | **`100.0%` (`24/24`)** | **`93.9%`** |
+| **IBM Granite-3.1-3B-A800M** | 40-Expert MoE (`32L, top-8`) | `SpecQ_Q4_Mid` (`16 / 64 KiB`) | **`0.9873`** | **`+0.093`** *(beats Quest)* | **`100.0%` / `95.8%`** | **`93.0%`** |
 
-### 2. Реальная производительность на Windows (`Ryzen 7 5800XT` + `Samsung SSD 970 EVO Plus`)
-- **Pure-RAM Sparse KV (`bench_mneme_kv.exe`, 28 слоёв `Qwen2.5-7B` 28Q/4KV/d=128):**
-  - `8K`: `31.5` → **`7.5 мс/ток` (`4.18×`)**
-  - `32K`: `325.3` → **`30.4 мс/ток` (`10.71×`)**
-  - `64K`: `572.0` → **`68.7 мс/ток` (`8.32×`, `14.5 tok/s` потолок чистого CPU-внимания без GPU!)**
-- **Hybrid `20% RAM / 80% NVMe` (`64 KiB`, `FILE_FLAG_OVERLAPPED | NO_BUFFERING`, выделенный I/O-поток):**
-  - `128K` 7B (`3 мс/слой`): **`11.21 tok/s`** (**`94.2%`** потолка чистого RAM, `+47.6%` к синхронному `Quest`, `150×+` к плотному SSD KV).
-  - `128K` MoE (`8 мс/слой`): **`4.35 tok/s`** (**`97.4%`** потолка чистого RAM, экономия **`~30–35 ГБ` RAM** на крупных MoE!).
-- **Цена `SpecQ_Q4_Mid` (`3584×3584`, 8 потоков AVX2):** **`107.3 µs/слой`** (`Q8_0`: **`87.8 µs/слой`**).
-- **Точность и целостность (`test_mneme_kv.exe`, `6/6 PASS`):** ошибка AVX2 online-softmax против FP64 = **`5.84e-8`**, битовая сверка реального Windows NVMe roundtrip (`25/75`) против Pure-RAM = **`0.0`**.
+#### 2. Live Compiled Speed & Accuracy (`bench_mneme_kv` & `test_mneme_kv`)
+
+| Benchmark | Context | Baseline | `mneme-kv` | Gain / Parity |
+|---|---:|---:|---:|---|
+| **Pure-RAM Sparse GQA** *(28L Qwen2.5-7B)* | `8K` | `31.5 ms/tok` | **`7.5 ms/tok`** | **`4.18×` faster** |
+| **Pure-RAM Sparse GQA** *(28L Qwen2.5-7B)* | `32K` | `325.3 ms/tok` | **`30.4 ms/tok`** | **`10.71×` faster** |
+| **Pure-RAM Sparse GQA** *(28L Qwen2.5-7B)* | `64K` | `572.0 ms/tok` | **`68.7 ms/tok`** | **`8.32×` faster** (`14.5 tok/s` attn ceiling) |
+| **Hybrid `20% RAM / 80% NVMe`** *(7B, `3 ms/L`)* | `128K` | `11.90 tok/s` *(Pure RAM)* | **`11.21 tok/s`** | **`94.2%` of RAM speed** (`+47.6%` vs sync Quest) |
+| **Hybrid `20% RAM / 80% NVMe`** *(MoE, `8 ms/L`)* | `128K` | `4.46 tok/s` *(Pure RAM)* | **`4.35 tok/s`** | **`97.4%` of RAM speed** (`~30–35 GB` RAM saved) |
+| **Precision & Integrity** *(`6/6` tests PASS)* | — | FP64 / Pure-RAM | **`5.84e-8` / `0.0`** | Bit-exact Windows Direct I/O `25/75` roundtrip |
 
 ---
 
-## Быстрый старт
+### Quickstart
 
-### Сборка (CMake + MSVC 2022 / GCC / Clang)
+#### Build & Test (Windows MSVC / Linux & macOS GCC/Clang)
 
 ```powershell
 # Windows (MSVC 2022, /O2 /arch:AVX2 /W4)
 cmake -S . -B build -A x64
 cmake --build build --config Release --parallel 8
-
-# Все 6 модульных и NVMe-тестов
 ctest --test-dir build -C Release --output-on-failure
 
-# Живой бенчмарк (Pure-RAM 8K-64K + Hybrid 20/80 NVMe)
+# Run live Pure-RAM (8K–64K) + Hybrid 20/80 NVMe benchmark
 .\build\Release\bench_mneme_kv.exe
 ```
 
@@ -95,32 +79,32 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-### Использование из C / C++ ([`include/mneme_kv/mneme_kv.h`](include/mneme_kv/mneme_kv.h))
+#### C99 ABI Integration ([`include/mneme_kv/mneme_kv.h`](include/mneme_kv/mneme_kv.h))
 
 ```c
 #include "mneme_kv/mneme_kv.h"
 
 mneme_kv_config_t cfg;
-mneme_kv_default_config(&cfg);           // B=12.5%, R=20% RAM / 80% NVMe, 64 KiB, AUTO LRU/S3-FIFO
-cfg.nvme_slab_path = "D:\\kv_slab.bin";  // или NULL + cfg.ram_fraction=1.0f для Pure-RAM режима
+mneme_kv_default_config(&cfg);           // B=12.5%, R=20% RAM / 80% NVMe, 64 KiB pages, AUTO LRU/S3-FIFO
+cfg.nvme_slab_path = "D:\\kv_slab.bin";  // or NULL + cfg.ram_fraction = 1.0f for Pure-RAM mode
 mneme_kv_handle_t* kv = mneme_kv_create(&cfg);
 
-// 1. Запись K, V нового токена (обновляет Quest min/max и при вытеснении пишет 1 раз на NVMe)
+// 1. Append token K/V (updates Quest min/max index; cold pages flush to NVMe once)
 mneme_kv_append_token_fp16(kv, layer, k_fp16, v_fp16);
 
-// 2. Середина слоя L (после внимания, ДО FFN/MoE): SpecQ_Q4_Mid + асинхронный префетч слоя L+1
+// 2. Mid-layer L (after attention, BEFORE FFN/MoE): SpecQ_Q4_Mid + async NVMe prefetch for layer L+1
 mneme_kv_prefetch_next_mid(kv, layer, h_mid_fp32, pos, rms_w_next, 1e-6f,
                            wq_next_q4, MNEME_KV_WQ_Q4_0, wq_bias_next);
 
-// ... CPU считает FFN / MoE слоя L параллельно с NVMe DMA ...
+// ... CPU computes Layer L FFN / MoE in parallel with NVMe DMA ...
 
-// 3. Слой L+1: 8-ядерное AVX2 sparse GQA внимание (ожидание NVMe ≈ 0 мс)
+// 3. Layer L+1: 8-core AVX2 sparse GQA attention (NVMe wait ≈ 0 ms)
 mneme_kv_attend_layer(kv, layer + 1, q_rot_fp32, out_fp32, 0);
 
 mneme_kv_destroy(kv);
 ```
 
-### Использование из Python ([`python/mneme_kv.py`](python/mneme_kv.py), `examples/quickstart.py`)
+#### Zero-Dependency Python Wrapper ([`python/mneme_kv.py`](python/mneme_kv.py))
 
 ```powershell
 python examples/quickstart.py
@@ -128,24 +112,25 @@ python examples/quickstart.py
 
 ---
 
-## Структура репозитория
+### Companion Project & Repository Map
+
+> **Companion Engine — MoE Weights on NVMe:** Pairs directly with **[`TheRofli/mnemonic`](https://github.com/TheRofli/mnemonic)** (streams 15B–80B+ MoE experts from NVMe SSD at `20+ tok/s` on Pure CPU with `0` UI lag).
 
 ```text
 mneme-kv/
-├── CMakeLists.txt                   # Сборка static (.lib/.a), shared (.dll/.so), tests, bench
+├── CMakeLists.txt                   # Builds static (.lib/.a), shared (.dll/.so), tests, and bench
 ├── include/mneme_kv/
-│   ├── mneme_kv.h                   # Чистый C99 ABI (llama.cpp / Rust / Python / C++)
-│   ├── types.hpp                    # Конфигурация, BlockQ4_0 / BlockQ8_0, расчёт 64 KiB чанков
-│   ├── quest_index.hpp              # RAM-индекс Quest min/max + GQA softmax-отбор
-│   ├── page_cache.hpp               # Адаптивный LRU <-> S3-FIFO кэш слотов
-│   ├── nvme_async_store.hpp         # Выделенный I/O-поток OVERLAPPED|NO_BUFFERING (+ POSIX)
+│   ├── mneme_kv.h                   # Pure C99 ABI (llama.cpp / Rust / Python / C++)
+│   ├── types.hpp                    # Config, BlockQ4_0 / BlockQ8_0, 64 KiB page math
+│   ├── quest_index.hpp              # RAM-resident Quest min/max index + GQA page selector
+│   ├── page_cache.hpp               # Adaptive LRU <-> S3-FIFO page slot cache
+│   ├── nvme_async_store.hpp         # Dedicated OVERLAPPED|NO_BUFFERING (+ POSIX) I/O worker
 │   ├── avx2_kernels.hpp             # SpinThreadPool, Q4/Q8 SpecQ, RoPE, F16C Sparse GQA
-│   └── kv_engine.hpp                # Оркестратор MnemeKVEngine
-├── src/                             # Реализация ядер, NVMe-хранилища, движка и C-API
-├── python/mneme_kv.py               # Zero-dependency ctypes обёртка над mneme_kv.dll / .so
-├── examples/quickstart.py           # Готовый пример Pure-RAM и Hybrid 20/80 NVMe
-├── tests/test_mneme_kv.cpp          # 6 тестов: Q4/Q8, Quest, FP64 parity, LRU/S3-FIFO, NVMe 0-diff, C ABI
-├── bench/bench_mneme_kv.cpp         # Реальный бенчмарк библиотеки (Pure-RAM + Hybrid 20/80 NVMe)
-├── docs/BENCHMARKS.md               # Полные замеры Qwen2.5-7B, IBM Granite MoE и Samsung 970 EVO Plus
-└── .github/workflows/ci.yml         # Автосборка и ctest на Windows (MSVC) и Ubuntu (GCC)
+│   └── kv_engine.hpp                # Top-level MnemeKVEngine orchestrator
+├── src/                             # Core kernels, async NVMe store, engine, and C API
+├── python/mneme_kv.py               # Zero-dependency ctypes binding
+├── examples/quickstart.py           # Ready-to-run Pure-RAM + Hybrid 20/80 demo
+├── tests/test_mneme_kv.cpp          # 6 tests: Q4/Q8, Quest, FP64 parity, LRU/S3-FIFO, NVMe 0-diff, C ABI
+├── bench/bench_mneme_kv.cpp         # Live compiled benchmark suite
+└── docs/BENCHMARKS.md               # Complete cross-architecture benchmark tables
 ```
