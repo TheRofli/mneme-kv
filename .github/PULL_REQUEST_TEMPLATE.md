@@ -12,4 +12,4 @@ Describe what this PR changes and why.
 - [ ] Documentation remains in English with valid local links.
 
 ## License & Contributor Confirmation
-- [ ] I confirm that I have read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`LICENSE`](LICENSE), and that my contribution is original work submitted under the contributor grant in `CONTRIBUTING.md`.
+- [ ] I confirm that I have read [`CONTRIBUTING.md`](https://github.com/TheRofli/mneme-kv/blob/main/CONTRIBUTING.md) and [`LICENSE`](https://github.com/TheRofli/mneme-kv/blob/main/LICENSE), and that my contribution is original work submitted under the contributor grant in `CONTRIBUTING.md`.
