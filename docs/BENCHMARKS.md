@@ -1,6 +1,8 @@
 # `mneme-kv` Benchmarks & Cross-Architecture Validation
 
-All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`, `ibm-granite/granite-3.1-3b-a800m-instruct` MoE, and live `llama.cpp` + `MiniCPM5-15B-A2.5B` inside `TheRofli/mnemonic v5.6.0`), unseen long documents (`8` held-out `8,192`-token documents across `4` domains: `wikitext-103`, `torch/transformers` source code, `fineweb-edu`, `hotpot_qa`; stratified split `PCG64(20261206)`), and real hardware (`AMD Ryzen 7 5800XT` 8C/16T AVX2 + `Samsung SSD 970 EVO Plus 1TB NVMe`, Windows 11, `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING`).
+All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`, `ibm-granite/granite-3.1-3b-a800m-instruct` MoE, and live `llama.cpp` + `MiniCPM5-15B-A2.5B` inside `TheRofli/mnemonic`), unseen long documents (`8` held-out `8,192`-token documents across `4` domains: `wikitext-103`, `torch/transformers` source code, `fineweb-edu`, `hotpot_qa`; stratified split `PCG64(20261206)`), and real hardware (`AMD Ryzen 7 5800XT` 8C/16T AVX2 + `Samsung SSD 970 EVO Plus 1TB NVMe`, Windows 11, `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING`).
+
+> **Raw Provenance:** All raw JSON outputs, CSV grids, and reproduction scripts for Sections 1–4.1 live in **[`../experiments/raw_gate_studies/`](../experiments/raw_gate_studies/)** (`kv_gate1_results.json`, `kv_moe_results.json`, `kv_pareto_svd_results.json`, `win_pareto_nvme_results.json`, `win_nvme_true_overlap.json`). Note that `v1.x` live integration in `mnemonic` (`Section 4.3`) runs synchronous Quest (`mneme_kv_step_batch_fp32`); async mid-layer/cross-step prefetch inside `llama.cpp` and `32K–128K` RULER raw logs are tracked for `v2.0`.
 
 ---
 

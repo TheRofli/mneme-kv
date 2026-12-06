@@ -40,16 +40,17 @@ At `32K–256K` context lengths, dense KV caches consume tens of gigabytes of RA
 **`mneme-kv`** ships live inside **[`TheRofli/mnemonic`](https://github.com/TheRofli/mnemonic) `v5.7.0`** (the companion pure-CPU NVMe MoE engine & Windows desktop tray app):
 
 - **Auto-Enabled at `≥ 16K` Context:** Short `4K` sessions stay on lightweight stock RAM KV with zero NVMe slab overhead; contexts from **`16K` to `256K`** automatically engage **`mneme-kv`** (`20% RAM / 80% NVMe` default, selectable between `20/80`, `35/65`, `100% Pure-RAM Sparse`, or `Off` in `CFG`).
-- **Verified Live End-to-End Result (`MiniCPM5-15B-A2.5B`, `4T` CPU, `256K` Context):**
+- **Verified Live End-to-End Result (`MiniCPM5-15B-A2.5B`, `4T` CPU, `256K` Context — sync Quest `20/80` NVMe):**
   - **RAM Footprint:** **`7.07 GiB`** peak working set vs. **`12.45 GiB`** stock `llama.cpp` FP16 KV (**`-5.4 GiB` RAM saved**; vs. `9.17 GiB` stock Q8_0 KV).
   - **Decode Speed:** **`11.9 tok/s`** vs. `7.0 tok/s` (FP16) / `6.3 tok/s` (Q8_0) — **`+70–89%` faster** on pure CPU.
   - **Retrieval Fidelity:** **`100%` Needle-in-a-Haystack (NIAH)** accuracy preserved even after cold KV pages are evicted to NVMe SSD.
+  - *Transparency Note:* In `v1.x`, `llama-mneme-kv.cpp` invokes synchronous Quest (`mneme_kv_step_batch_fp32`); async mid-layer / cross-step prefetch inside `llama.cpp` and full `32K–128K` RULER (`S-NIAH`, `MK`, `VT`, `CWE`) benchmarks are being added in `v2.0`.
 
 ---
 
 ### Verified Benchmarks
 
-Measured on **AMD Ryzen 7 5800XT** (8C/16T AVX2) + **Samsung SSD 970 EVO Plus 1TB NVMe** across `8` held-out `8,192`-token multi-domain documents and `24` Needle-in-a-Haystack (`NIAH`) probes. Full tables & ablations live in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
+Measured on **AMD Ryzen 7 5800XT** (8C/16T AVX2) + **Samsung SSD 970 EVO Plus 1TB NVMe** across `8` held-out `8,192`-token multi-domain documents and `24` Needle-in-a-Haystack (`NIAH`) probes. Full tables, raw JSONs, and reproduction scripts live in **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** and **[experiments/raw_gate_studies/](experiments/raw_gate_studies/)**.
 
 #### 1. Cross-Architecture Quality (`B = 12.5%`, Zero Training)
 
@@ -163,10 +164,21 @@ mneme-kv/
 ├── examples/quickstart.py           # Ready-to-run Pure-RAM + Hybrid 20/80 demo
 ├── tests/test_mneme_kv.cpp          # 8 tests: Q4/Q8, Quest, FP64 parity, LRU/S3-FIFO, NVMe 0-diff, C ABI, batch causal, truncate
 ├── bench/bench_mneme_kv.cpp         # Live compiled benchmark suite
+├── experiments/raw_gate_studies/    # Raw JSON logs, CSV traces, & Python/C++ scripts backing docs/BENCHMARKS.md
 ├── docs/BENCHMARKS.md               # Complete cross-architecture & live 256K benchmark tables
 ├── CONTRIBUTING.md                  # Build/test workflow & benchmark submissions
 └── LICENSE                          # MIT License
 ```
+
+---
+
+### Prior Art & Related Work
+
+`mneme-kv` builds on and adapts key ideas from sparse attention and NVMe KV-offloading research to a **pure-CPU + Windows IOCP / Linux Direct I/O** C99 library:
+- `Quest` (ICML'24) — per-page min/max bounding-box query indexing.
+- `InfiniGen` (OSDI'24) — cross-layer speculative attention prefetching.
+- `BasinKV / OasisKV` (`arXiv:2608.08097`) — GPU-CUDA bounded-VRAM sparse KV + `alpha=0.25` / `(b+1)` co-fetch / NVMe tier.
+- `SolidAttention` (USENIX FAST '26), `KVSwap` (ACM MobiSys '26), `DUAL-BLADE` (ICDCS '26), and `ShadowKV` — GPU/edge NVMe KV offloading and cross-step block reuse.
 
 ---
 
