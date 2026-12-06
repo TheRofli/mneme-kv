@@ -32,7 +32,7 @@
       <rect x="366" y="18" width="82" height="5" fill="#FF5722" />
 
       <text x="2" y="60" fill="#EAE5D9" opacity="0.93" font-family="'Segoe UI', system-ui, sans-serif" font-size="21" font-weight="600">Zero-Training Sparse KV-Cache Engine on CPU + NVMe SSD</text>
-      <text x="2" y="92" fill="#9D988C" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="13.5" letter-spacing="0.8">32K–128K+ CONTEXT · 20% RAM / 80% NVMe · NO GPU REQUIRED</text>
+      <text x="2" y="92" fill="#9D988C" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="13.5" letter-spacing="0.8">32K–256K CONTEXT · 20% RAM / 80% NVMe · NO GPU REQUIRED</text>
     </g>
 
     <!-- Right-Side Telemetry Readout Cards -->
@@ -50,7 +50,7 @@
       <rect x="0" y="124" width="246" height="48" rx="4" fill="#18171E" stroke="#2F2D3C" stroke-width="1" />
       <rect x="0" y="124" width="4" height="48" fill="#FF5722" />
       <text x="16" y="142" fill="#827E91" font-size="9.5" letter-spacing="1.2">NVMe ROUNDTRIP PARITY</text>
-      <text x="16" y="162" fill="#EAE5D9" font-size="16" font-weight="700">0.0 DIFF (6/6 PASS)</text>
+      <text x="16" y="162" fill="#EAE5D9" font-size="16" font-weight="700">0.0 DIFF (8/8 PASS)</text>
     </g>
 
     <rect x="0" y="275" width="480" height="5" fill="#FFB800" />
