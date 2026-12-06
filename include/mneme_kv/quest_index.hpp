@@ -9,9 +9,8 @@
 
 namespace mneme_kv {
 
-// RAM-resident Quest (ICML'24) min/max key bounding-box index (~3.1% of full KV size).
-// Layout per layer:
-//   k_min_[layer] & k_max_[layer]: [num_kv_heads][max_pages][head_dim] uint16_t (fp16)
+// RAM-resident Quest (ICML'24) min/max key bounding-box index (~3.1% of full KV size),
+// upgraded with BasinKV alpha=0.25 radius weighting and 1-hop successor (b+1) boundary co-fetch!
 class QuestIndex {
 public:
     void init(const EngineConfig& cfg) {
@@ -64,10 +63,10 @@ public:
         page_initialized_[layer][page_id] = 1;
     }
 
-    // Select top `budget_pages` (sink + recent + top dynamic middle pages) for each coalesced head_group!
-    // Uses calibrated GQA softmax aggregation:
-    //   score(kv_head, p) = mean_{h in group(kv_head)} softmax_p(u(q_h, p) / sqrt(d))
-    //   score(head_group, p) = mean_{kv_head in head_group} score(kv_head, p)
+    // Select top `budget_pages` (sink + recent + top dynamic middle pages) for each coalesced head_group.
+    // v2.0 upgrades:
+    //   1. BasinKV alpha-weighted radius scoring (alpha=0.25 suppresses high-dim/partial-RoPE false positives)
+    //   2. Optional 1-hop successor (b+1) co-fetch for top picks so facts spanning 32-tok boundaries stay intact
     void select_pages_per_group(
         int32_t layer,
         int32_t num_complete_pages,
@@ -81,10 +80,10 @@ public:
         const int32_t d = cfg_.head_dim;
         const int32_t max_p = cfg_.max_pages();
         const float inv_sqrt_d = 1.0f / std::sqrt(static_cast<float>(d));
+        const float alpha = cfg_.quest_alpha;
 
         out_selected_per_group.resize(n_groups);
 
-        // Short sequence: select all complete pages directly
         if (num_complete_pages <= budget_pages) {
             for (int32_t g = 0; g < n_groups; ++g) {
                 out_selected_per_group[g].resize(num_complete_pages);
@@ -105,6 +104,7 @@ public:
         std::vector<float> grp_scores(num_complete_pages);
         std::vector<std::pair<float, int32_t>> mid_rank;
         mid_rank.reserve(mid_count);
+        std::vector<uint8_t> picked(num_complete_pages, 0);
 
         for (int32_t g = 0; g < n_groups; ++g) {
             std::fill(grp_scores.begin(), grp_scores.end(), 0.0f);
@@ -116,11 +116,12 @@ public:
                     const float* q_ptr = q_rot_fp32 + static_cast<size_t>(qh) * d;
                     float max_l = -std::numeric_limits<float>::infinity();
                     for (int32_t p = 0; p < num_complete_pages; ++p) {
-                        float u = quest_box_upper_dot_avx2(
+                        float u = quest_box_alpha_dot_avx2(
                             q_ptr,
                             kmin.data() + kv_base + static_cast<size_t>(p) * d,
                             kmax.data() + kv_base + static_cast<size_t>(p) * d,
-                            d
+                            d,
+                            alpha
                         ) * inv_sqrt_d;
                         logits[p] = u;
                         if (u > max_l) max_l = u;
@@ -140,20 +141,53 @@ public:
             auto& sel = out_selected_per_group[g];
             sel.clear();
             sel.reserve(budget_pages);
-            for (int32_t p = 0; p < sink_end; ++p) sel.push_back(p);
+            std::fill(picked.begin(), picked.end(), uint8_t{0});
+
+            for (int32_t p = 0; p < sink_end; ++p) {
+                sel.push_back(p);
+                picked[p] = 1;
+            }
+            for (int32_t p = recent_start; p < num_complete_pages; ++p) {
+                picked[p] = 1;
+            }
 
             if (dyn_k > 0) {
                 mid_rank.clear();
                 for (int32_t p = sink_end; p < recent_start; ++p) {
                     mid_rank.push_back({grp_scores[p], p});
                 }
-                if (dyn_k < mid_count) {
-                    std::nth_element(
-                        mid_rank.begin(), mid_rank.begin() + dyn_k, mid_rank.end(),
+                const int32_t top_sort = std::min(mid_count, dyn_k);
+                if (top_sort < mid_count) {
+                    std::partial_sort(
+                        mid_rank.begin(), mid_rank.begin() + top_sort, mid_rank.end(),
+                        [](const auto& a, const auto& b) { return a.first > b.first; }
+                    );
+                } else {
+                    std::sort(
+                        mid_rank.begin(), mid_rank.end(),
                         [](const auto& a, const auto& b) { return a.first > b.first; }
                     );
                 }
-                for (int32_t i = 0; i < dyn_k; ++i) sel.push_back(mid_rank[i].second);
+
+                int32_t added = 0;
+                // Co-fetch (b+1) for the top third of dynamic anchors so needles/code spanning page boundaries stay intact
+                const int32_t cofetch_anchors = cfg_.enable_successor_cofetch ? std::max(1, dyn_k / 3) : 0;
+                for (int32_t i = 0; i < top_sort && added < dyn_k; ++i) {
+                    int32_t p = mid_rank[i].second;
+                    if (!picked[p]) {
+                        picked[p] = 1;
+                        sel.push_back(p);
+                        added++;
+                    }
+                    if (i < cofetch_anchors && added < dyn_k) {
+                        int32_t succ = p + 1;
+                        if (succ < recent_start && !picked[succ]) {
+                            picked[succ] = 1;
+                            sel.push_back(succ);
+                            added++;
+                        }
+                    }
+                }
             }
             for (int32_t p = recent_start; p < num_complete_pages; ++p) sel.push_back(p);
             std::sort(sel.begin(), sel.end());

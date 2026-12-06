@@ -41,10 +41,13 @@ float fp16_to_fp32_scalar(uint16_t h);
 void fp32_to_fp16_vec(const float* src, uint16_t* dst, int32_t n);
 void fp16_to_fp32_vec(const uint16_t* src, float* dst, int32_t n);
 
-// Quantization helpers for zero-training Speculative_Q (Q4_0 / Q8_0)
+// Quantization helpers for zero-training Speculative_Q (Q4_0 / Q8_0) and Q8_0 KV pages
 void quantize_row_q8_0(const float* src, BlockQ8_0* dst, int32_t cols);
 void quantize_matrix_q4_0(const float* src, BlockQ4_0* dst, int32_t rows, int32_t cols);
 void quantize_matrix_q8_0(const float* src, BlockQ8_0* dst, int32_t rows, int32_t cols);
+void quantize_vec_fp16_to_q8kv(const uint16_t* src_fp16, BlockQ8KV* dst, int32_t head_dim);
+void quantize_vec_fp32_to_q8kv(const float* src_fp32, BlockQ8KV* dst, int32_t head_dim);
+void dequantize_vec_q8kv_to_fp16(const BlockQ8KV* src, uint16_t* dst_fp16, int32_t head_dim);
 
 // RMSNorm: out[i] = x[i] * rsqrt(mean(x^2) + eps) * weight[i] (if weight == nullptr, weight=1)
 void rms_norm_avx2(const float* x, const float* weight, float eps, float* out, int32_t n);
@@ -64,7 +67,7 @@ void matvec_specq(
     int32_t in_dim
 );
 
-// Quest bounding-box dot product: sum_d max(q[d] * k_min[d], q[d] * k_max[d])
+// Classic Quest bounding-box dot product (alpha = 1.0): sum_d max(q[d] * k_min[d], q[d] * k_max[d])
 float quest_box_upper_dot_avx2(
     const float* q_fp32,
     const uint16_t* k_min_fp16,
@@ -72,29 +75,52 @@ float quest_box_upper_dot_avx2(
     int32_t head_dim
 );
 
-// Exact AVX2 online-softmax GQA sparse attention over a list of non-contiguous KV pages!
-// Each page pointer points to a coalesced chunk of layout:
-//   [2 (0=K, 1=V)][head_group_size][page_tokens][head_dim] uint16_t (fp16)
-// Computes output for ALL `gqa_group_size` Q-heads belonging to KV-head `local_kv_in_group`.
+// BasinKV alpha-weighted Quest dot product: sum_d (q[d]*mid[d] + alpha*|q[d]|*rad[d])
+float quest_box_alpha_dot_avx2(
+    const float* q_fp32,
+    const uint16_t* k_min_fp16,
+    const uint16_t* k_max_fp16,
+    int32_t head_dim,
+    float alpha
+);
+
+// Page descriptor for FP16 or Q8_0 coalesced KV pages
 struct PageSpan {
-    const uint16_t* chunk_base; // base of coalesced chunk [2][head_group_size][page_tokens][head_dim]
+    const void* chunk_base;     // base of coalesced chunk [2][head_group_size][page_tokens][vec_bytes]
     int32_t valid_tokens;       // page_tokens for full pages, <= page_tokens for partial tail page
 };
 
 void sparse_gqa_attend_q_head_avx2(
-    const float* q_ptr_fp32,    // [head_dim]
-    int32_t local_kv_idx,       // index within coalesced head_group [0..head_group_size-1]
+    const float* q_ptr_fp32,
+    int32_t local_kv_idx,
     int32_t head_group_size,
     int32_t page_tokens,
     int32_t head_dim,
     const PageSpan* pages,
     int32_t num_pages,
-    float* out_ptr_fp32         // [head_dim]
+    float* out_ptr_fp32
 );
 
-// Extended online-softmax GQA kernel with custom kq_scale + optional contiguous intra-batch causal slice.
-// batch_k16 / batch_v16 layout: [intra_tokens][num_kv_heads][head_dim] uint16_t (fp16)
+// Extended online-softmax GQA kernel with custom kq_scale + Sparse-V skip + optional intra-batch causal slice (FP16)
 void sparse_gqa_attend_q_head_avx2_ex(
+    const float* q_ptr_fp32,
+    int32_t local_kv_idx,
+    int32_t head_group_size,
+    int32_t page_tokens,
+    int32_t head_dim,
+    float kq_scale,
+    const PageSpan* pages,
+    int32_t num_pages,
+    const uint16_t* batch_k16,
+    const uint16_t* batch_v16,
+    int32_t num_kv_heads,
+    int32_t kv_head_idx,
+    int32_t intra_tokens,
+    float* out_ptr_fp32
+);
+
+// Compact Q8_0 KV page online-softmax GQA kernel with INT8 AVX2 K-dot + Sparse-V skip!
+void sparse_gqa_attend_q_head_q8_avx2_ex(
     const float* q_ptr_fp32,
     int32_t local_kv_idx,
     int32_t head_group_size,

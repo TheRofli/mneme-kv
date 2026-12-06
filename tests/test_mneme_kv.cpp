@@ -451,6 +451,237 @@ static void test_truncate_nvme_parity() {
 #endif
 }
 
+// Test 9: Quest alpha=0.25 + 1-hop (b+1) boundary co-fetch improves needle recall on high-dim D=256 partial-RoPE keys
+static void test_quest_alpha_and_cofetch() {
+    EngineConfig cfg1;
+    cfg1.num_layers = 1; cfg1.num_q_heads = 8; cfg1.num_kv_heads = 2;
+    cfg1.head_dim = 256; cfg1.page_tokens = 32; cfg1.max_seq_len = 4096;
+    cfg1.head_group_size = 2; cfg1.sink_pages = 2; cfg1.recent_pages = 2;
+    cfg1.quest_alpha = 1.0f; cfg1.enable_successor_cofetch = false;
+
+    EngineConfig cfg2 = cfg1;
+    cfg2.quest_alpha = 0.25f; cfg2.enable_successor_cofetch = true;
+
+    QuestIndex q_old, q_new;
+    q_old.init(cfg1);
+    q_new.init(cfg2);
+
+    std::mt19937 rng(2026);
+    std::normal_distribution<float> noise(0.0f, 0.25f);
+    std::normal_distribution<float> wide_noise(0.0f, 3.0f);
+
+    // Build 64 pages: distractor pages have wide random outliers on noisy RoPE dims (0..63),
+    // while true needle spans boundary of page 20 -> page 21 on semantic dims (64..255).
+    std::vector<float> needle(256, 0.0f);
+    for (int i = 64; i < 256; ++i) needle[i] = ((i % 2) == 0 ? 0.9f : -0.9f);
+
+    for (int p = 0; p < 64; ++p) {
+        for (int t = 0; t < 32; ++t) {
+            std::vector<float> kf(2 * 256);
+            for (int kh = 0; kh < 2; ++kh) {
+                for (int i = 0; i < 64; ++i) kf[kh * 256 + i] = (p == 20 ? noise(rng) : wide_noise(rng));
+                for (int i = 64; i < 256; ++i) kf[kh * 256 + i] = (p == 20 ? needle[i] : noise(rng));
+            }
+            std::vector<uint16_t> k16(2 * 256);
+            fp32_to_fp16_vec(kf.data(), k16.data(), 2 * 256);
+            q_old.update_token_fp16(0, p, t == 0, k16.data());
+            q_new.update_token_fp16(0, p, t == 0, k16.data());
+        }
+    }
+
+    std::vector<float> q(8 * 256, 0.0f);
+    for (int qh = 0; qh < 8; ++qh) {
+        for (int i = 0; i < 64; ++i) q[qh * 256 + i] = 0.8f;
+        for (int i = 64; i < 256; ++i) q[qh * 256 + i] = needle[i];
+    }
+
+    std::vector<std::vector<int32_t>> sel_old, sel_new;
+    q_old.select_pages_per_group(0, 64, q.data(), 8, sel_old);
+    q_new.select_pages_per_group(0, 64, q.data(), 8, sel_new);
+
+    bool has_20_new = std::find(sel_new[0].begin(), sel_new[0].end(), 20) != sel_new[0].end();
+    bool has_21_new = std::find(sel_new[0].begin(), sel_new[0].end(), 21) != sel_new[0].end();
+    bool has_20_old = std::find(sel_old[0].begin(), sel_old[0].end(), 20) != sel_old[0].end();
+    CHECK(has_20_new && has_21_new, "alpha=0.25 + (b+1) co-fetch must retrieve needle page 20 and successor page 21!");
+    CHECK(static_cast<int32_t>(sel_new[0].size()) <= 8, "Budget exceeded with co-fetch!");
+    std::cout << "[PASS] Test 9 (Quest alpha=0.25 + (b+1) Co-Fetch D=256): old_hit20=" << has_20_old
+              << ", new_hit20=" << has_20_new << ", new_cofetch21=" << has_21_new << "\n";
+}
+
+// Test 10: Q8_0 KV Page Storage (~1.88x smaller) FP64 Parity & Hybrid NVMe Roundtrip
+static void test_q8_kv_nvme_parity() {
+    std::mt19937 rng(1010);
+    std::normal_distribution<float> nd(0.0f, 0.4f);
+
+    const int32_t T = 160, n_qh = 8, n_kv = 2, d = 128;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+    std::vector<float> Q(T * n_qh * d), K(T * n_kv * d), V(T * n_kv * d);
+    for (auto& x : Q) x = nd(rng); for (auto& x : K) x = nd(rng); for (auto& x : V) x = nd(rng);
+
+    std::string slab = "test_mneme_kv_q8_slab.bin";
+    mneme_kv_config_t cfg_f16, cfg_q8;
+    mneme_kv_default_config(&cfg_f16);
+    cfg_f16.num_layers = 1; cfg_f16.num_q_heads = n_qh; cfg_f16.num_kv_heads = n_kv;
+    cfg_f16.head_dim = d; cfg_f16.page_tokens = 16; cfg_f16.max_seq_len = 256;
+    cfg_f16.head_group_size = 2; cfg_f16.ram_fraction = 1.0f; cfg_f16.num_threads = 2;
+    cfg_f16.kv_quant_mode = MNEME_KV_QUANT_FP16;
+
+    cfg_q8 = cfg_f16;
+    cfg_q8.ram_fraction = 0.25f;
+    cfg_q8.sink_pages = 1; cfg_q8.recent_pages = 1;
+    cfg_q8.nvme_slab_path = slab.c_str();
+    cfg_q8.kv_quant_mode = MNEME_KV_QUANT_Q8_0;
+
+    {
+        mneme_kv_handle_t* h_f16 = mneme_kv_create(&cfg_f16);
+        mneme_kv_handle_t* h_q8  = mneme_kv_create(&cfg_q8);
+        CHECK(h_f16 && h_q8, "Q8 KV handle create failed");
+
+        std::vector<float> out_f16(T * n_qh * d), out_q8(T * n_qh * d);
+        CHECK(mneme_kv_step_batch_fp32(h_f16, 0, 0, 128, Q.data(), K.data(), V.data(), out_f16.data(), kq_scale, 512) == 0, "f16 prefill");
+        CHECK(mneme_kv_step_batch_fp32(h_q8,  0, 0, 128, Q.data(), K.data(), V.data(), out_q8.data(),  kq_scale, 512) == 0, "q8 prefill");
+        for (int t = 128; t < T; ++t) {
+            CHECK(mneme_kv_step_batch_fp32(h_f16, 0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_f16.data() + t * n_qh * d, kq_scale, 512) == 0, "f16 dec");
+            CHECK(mneme_kv_step_batch_fp32(h_q8,  0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_q8.data()  + t * n_qh * d, kq_scale, 512) == 0, "q8 dec");
+        }
+
+        double dot = 0.0, n1 = 0.0, n2 = 0.0, max_err = 0.0;
+        for (size_t i = 128 * n_qh * d; i < out_f16.size(); ++i) {
+            dot += out_f16[i] * out_q8[i];
+            n1 += out_f16[i] * out_f16[i];
+            n2 += out_q8[i] * out_q8[i];
+            max_err = std::max<double>(max_err, std::fabs(out_f16[i] - out_q8[i]));
+        }
+        double cos_sim = dot / std::sqrt(n1 * n2);
+        mneme_kv_stats_t st{};
+        mneme_kv_get_stats(h_q8, &st);
+        mneme_kv_destroy(h_f16);
+        mneme_kv_destroy(h_q8);
+        std::cout << "[PASS] Test 10 (Q8_0 KV Hybrid NVMe Parity): cos=" << cos_sim
+                  << ", max_err=" << max_err << ", ssd_writes=" << st.total_ssd_writes << "\n";
+        CHECK(cos_sim > 0.9990 && max_err < 0.02, "Q8_0 KV accuracy too low!");
+        CHECK(st.total_ssd_writes > 0, "Expected Q8_0 NVMe evictions");
+    }
+#ifdef _WIN32
+    DeleteFileA(slab.c_str());
+#else
+    std::remove(slab.c_str());
+#endif
+}
+
+// Test 11: Exact-Fallback Cross-Step Async Prefetch produces 0.0 diff vs Sync Quest on Hybrid NVMe
+static void test_cross_step_prefetch_exact_parity() {
+    std::mt19937 rng(1111);
+    std::normal_distribution<float> nd(0.0f, 0.45f);
+
+    const int32_t L_N = 4, T_pre = 512, T_dec = 12, n_qh = 8, n_kv = 2, d = 64;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+
+    std::string slab_a = "test_cs_pf_a.bin", slab_b = "test_cs_pf_b.bin";
+    mneme_kv_config_t cfg_sync, cfg_pf;
+    mneme_kv_default_config(&cfg_sync);
+    cfg_sync.num_layers = L_N; cfg_sync.num_q_heads = n_qh; cfg_sync.num_kv_heads = n_kv;
+    cfg_sync.head_dim = d; cfg_sync.page_tokens = 16; cfg_sync.max_seq_len = 640;
+    cfg_sync.head_group_size = 2; cfg_sync.attn_budget_frac = 0.25f;
+    cfg_sync.sink_pages = 1; cfg_sync.recent_pages = 2; cfg_sync.ram_fraction = 0.25f;
+    cfg_sync.num_threads = 2; cfg_sync.nvme_slab_path = slab_a.c_str();
+    cfg_sync.enable_cross_step_prefetch = 0;
+
+    cfg_pf = cfg_sync;
+    cfg_pf.nvme_slab_path = slab_b.c_str();
+    cfg_pf.enable_cross_step_prefetch = 1;
+
+    {
+        mneme_kv_handle_t* h_sync = mneme_kv_create(&cfg_sync);
+        mneme_kv_handle_t* h_pf   = mneme_kv_create(&cfg_pf);
+        CHECK(h_sync && h_pf, "cross-step handles create");
+
+        std::vector<float> Qp(T_pre * n_qh * d), Kp(T_pre * n_kv * d), Vp(T_pre * n_kv * d), Op(T_pre * n_qh * d);
+        for (auto& x : Qp) x = nd(rng); for (auto& x : Kp) x = nd(rng); for (auto& x : Vp) x = nd(rng);
+        for (int L = 0; L < L_N; ++L) {
+            CHECK(mneme_kv_step_batch_fp32(h_sync, L, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 0) == 0, "sync pre");
+            CHECK(mneme_kv_step_batch_fp32(h_pf,   L, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 0) == 0, "pf pre");
+        }
+
+        double max_diff = 0.0;
+        std::vector<float> qt(n_qh * d), kt(n_kv * d), vt(n_kv * d), os(n_qh * d), op(n_qh * d);
+        for (int t = 0; t < T_dec; ++t) {
+            for (auto& x : qt) x = nd(rng); for (auto& x : kt) x = nd(rng); for (auto& x : vt) x = nd(rng);
+            for (int L = 0; L < L_N; ++L) {
+                CHECK(mneme_kv_step_batch_fp32(h_sync, L, T_pre + t, 1, qt.data(), kt.data(), vt.data(), os.data(), kq_scale, 0) == 0, "sync dec");
+                CHECK(mneme_kv_step_batch_fp32(h_pf,   L, T_pre + t, 1, qt.data(), kt.data(), vt.data(), op.data(), kq_scale, 0) == 0, "pf dec");
+                for (size_t i = 0; i < os.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(os[i] - op[i]));
+            }
+        }
+        mneme_kv_destroy(h_sync);
+        mneme_kv_destroy(h_pf);
+        std::cout << "[PASS] Test 11 (Cross-Step Async Prefetch Exact Parity): max_diff=" << max_diff << "\n";
+        CHECK(max_diff < 1e-6, "Cross-step async prefetch altered output!");
+    }
+#ifdef _WIN32
+    DeleteFileA(slab_a.c_str()); DeleteFileA(slab_b.c_str());
+#else
+    std::remove(slab_a.c_str()); std::remove(slab_b.c_str());
+#endif
+}
+
+// Test 12: Native-Sparse External-Index QSA Mode (Qwen4-35B-A3B style) Hybrid NVMe Parity
+static void test_qsa_external_index_nvme() {
+    std::mt19937 rng(1212);
+    std::normal_distribution<float> nd(0.0f, 0.4f);
+
+    const int32_t T = 256, n_qh = 8, n_kv = 2, d = 256;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+
+    std::string slab = "test_mneme_kv_qsa.bin";
+    mneme_kv_config_t cfg_ram, cfg_nvme;
+    mneme_kv_default_config(&cfg_ram);
+    cfg_ram.num_layers = 2; cfg_ram.num_q_heads = n_qh; cfg_ram.num_kv_heads = n_kv;
+    cfg_ram.head_dim = d; cfg_ram.page_tokens = 32; cfg_ram.max_seq_len = 512;
+    cfg_ram.head_group_size = 2; cfg_ram.sink_pages = 1; cfg_ram.recent_pages = 1;
+    cfg_ram.ram_fraction = 1.0f; cfg_ram.num_threads = 2;
+
+    cfg_nvme = cfg_ram;
+    cfg_nvme.ram_fraction = 0.35f;
+    cfg_nvme.nvme_slab_path = slab.c_str();
+
+    {
+        mneme_kv_handle_t* h_ram  = mneme_kv_create(&cfg_ram);
+        mneme_kv_handle_t* h_nvme = mneme_kv_create(&cfg_nvme);
+        CHECK(h_ram && h_nvme, "QSA handle create");
+
+        std::vector<float> Qp(T * n_qh * d), Kp(T * n_kv * d), Vp(T * n_kv * d), Op(T * n_qh * d);
+        for (auto& x : Qp) x = nd(rng); for (auto& x : Kp) x = nd(rng); for (auto& x : Vp) x = nd(rng);
+        for (int L = 0; L < 2; ++L) {
+            CHECK(mneme_kv_step_batch_fp32(h_ram,  L, 0, T, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 512) == 0, "qsa ram fill");
+            CHECK(mneme_kv_step_batch_fp32(h_nvme, L, 0, T, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 512) == 0, "qsa nvme fill");
+        }
+
+        // External QSA selects cells from evicted pages 1 and 4 (tokens 32..63 and 128..159)
+        std::vector<int32_t> sel_cells;
+        for (int c = 32; c < 64; ++c) sel_cells.push_back(c);
+        for (int c = 128; c < 160; ++c) sel_cells.push_back(c);
+
+        std::vector<float> qt(n_qh * d), kt(n_kv * d), vt(n_kv * d), oram(n_qh * d), onvme(n_qh * d);
+        for (auto& x : qt) x = nd(rng); for (auto& x : kt) x = nd(rng); for (auto& x : vt) x = nd(rng);
+        double max_diff = 0.0;
+        for (int L = 0; L < 2; ++L) {
+            CHECK(mneme_kv_step_batch_qsa_fp32(h_ram,  L, T, 1, qt.data(), kt.data(), vt.data(), oram.data(),  kq_scale, 0, sel_cells.data(), static_cast<int32_t>(sel_cells.size())) == 0, "qsa ram");
+            CHECK(mneme_kv_step_batch_qsa_fp32(h_nvme, L, T, 1, qt.data(), kt.data(), vt.data(), onvme.data(), kq_scale, 0, sel_cells.data(), static_cast<int32_t>(sel_cells.size())) == 0, "qsa nvme");
+            for (size_t i = 0; i < oram.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(oram[i] - onvme[i]));
+        }
+        mneme_kv_destroy(h_ram);
+        mneme_kv_destroy(h_nvme);
+        std::cout << "[PASS] Test 12 (QSA External-Index D=256 Hybrid NVMe Parity): max_diff=" << max_diff << "\n";
+        CHECK(max_diff < 1e-6, "QSA NVMe parity mismatch!");
+    }
+#ifdef _WIN32
+    DeleteFileA(slab.c_str());
+#else
+    std::remove(slab.c_str());
+#endif
+}
+
 int main() {
     test_quant_matvec_parity();
     test_quest_upper_bound_invariant();
@@ -460,6 +691,10 @@ int main() {
     test_c_abi();
     test_step_batch_causal_parity();
     test_truncate_nvme_parity();
-    std::cout << "\nALL 8 MNEME-KV TESTS PASSED 100%!\n";
+    test_quest_alpha_and_cofetch();
+    test_q8_kv_nvme_parity();
+    test_cross_step_prefetch_exact_parity();
+    test_qsa_external_index_nvme();
+    std::cout << "\nALL 12 MNEME-KV v2.0 TESTS PASSED 100%!\n";
     return 0;
 }

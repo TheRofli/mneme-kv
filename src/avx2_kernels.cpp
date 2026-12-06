@@ -13,7 +13,6 @@ namespace mneme_kv {
 SpinThreadPool::SpinThreadPool(int32_t num_threads) {
     if (num_threads <= 0) {
         unsigned hc = std::thread::hardware_concurrency();
-        // Use physical-core-friendly count (e.g. 8 on 8C/16T Ryzen)
         num_threads = (hc >= 4) ? static_cast<int32_t>(std::min<unsigned>(hc / 2, 16)) : 1;
         if (num_threads < 1) num_threads = 1;
     }
@@ -115,7 +114,7 @@ void fp16_to_fp32_vec(const uint16_t* src, float* dst, int32_t n) {
 }
 
 // ---------------------------------------------------------------------------
-// Quantization Helpers (exact group-32 Q4_0 & Q8_0)
+// Quantization Helpers (Q4_0 / Q8_0 SpecQ + Group-32 Q8_0 KV Pages)
 // ---------------------------------------------------------------------------
 void quantize_row_q8_0(const float* src, BlockQ8_0* dst, int32_t cols) {
     const int32_t nb = cols / 32;
@@ -145,7 +144,6 @@ void quantize_matrix_q4_0(const float* src, BlockQ4_0* dst, int32_t rows, int32_
             float scale = (amax > 1e-12f) ? (amax / 7.0f) : 0.0f;
             float inv_s = (scale > 0.0f) ? (1.0f / scale) : 0.0f;
             out[b].scale = scale;
-            // Pack 0..15 into low nibbles, 16..31 into high nibbles (matches avx2_dot_q4_q8 unpack order!)
             for (int i = 0; i < 16; ++i) {
                 int lo = std::clamp(static_cast<int>(std::lround(p[i] * inv_s)), -7, 7) + 8;
                 int hi = std::clamp(static_cast<int>(std::lround(p[i + 16] * inv_s)), -7, 7) + 8;
@@ -159,6 +157,46 @@ void quantize_matrix_q8_0(const float* src, BlockQ8_0* dst, int32_t rows, int32_
     const int32_t nb = cols / 32;
     for (int32_t r = 0; r < rows; ++r) {
         quantize_row_q8_0(src + static_cast<size_t>(r) * cols, dst + static_cast<size_t>(r) * nb, cols);
+    }
+}
+
+void quantize_vec_fp32_to_q8kv(const float* src_fp32, BlockQ8KV* dst, int32_t head_dim) {
+    const int32_t nb = head_dim / 32;
+    for (int32_t b = 0; b < nb; ++b) {
+        const float* p = src_fp32 + b * 32;
+        float amax = 0.0f;
+        for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(p[i]));
+        float scale = (amax > 1e-12f) ? (amax / 127.0f) : 0.0f;
+        uint16_t s16 = fp32_to_fp16_scalar(scale);
+        float s_eff = fp16_to_fp32_scalar(s16);
+        float inv_s = (s_eff > 0.0f) ? (1.0f / s_eff) : 0.0f;
+        dst[b].scale_fp16 = s16;
+        for (int i = 0; i < 32; ++i) {
+            int v = static_cast<int>(std::lround(p[i] * inv_s));
+            dst[b].qs[i] = static_cast<int8_t>(std::clamp(v, -127, 127));
+        }
+    }
+}
+
+void quantize_vec_fp16_to_q8kv(const uint16_t* src_fp16, BlockQ8KV* dst, int32_t head_dim) {
+    float tmp[512];
+    if (head_dim <= 512) {
+        fp16_to_fp32_vec(src_fp16, tmp, head_dim);
+        quantize_vec_fp32_to_q8kv(tmp, dst, head_dim);
+    } else {
+        std::vector<float> buf(head_dim);
+        fp16_to_fp32_vec(src_fp16, buf.data(), head_dim);
+        quantize_vec_fp32_to_q8kv(buf.data(), dst, head_dim);
+    }
+}
+
+void dequantize_vec_q8kv_to_fp16(const BlockQ8KV* src, uint16_t* dst_fp16, int32_t head_dim) {
+    const int32_t nb = head_dim / 32;
+    for (int32_t b = 0; b < nb; ++b) {
+        float sc = fp16_to_fp32_scalar(src[b].scale_fp16);
+        for (int i = 0; i < 32; ++i) {
+            dst_fp16[b * 32 + i] = fp32_to_fp16_scalar(static_cast<float>(src[b].qs[i]) * sc);
+        }
     }
 }
 
@@ -217,6 +255,23 @@ static inline float avx2_dot_q8_q8(const BlockQ8_0* wb, const BlockQ8_0* xb, int
         __m256i prod16 = _mm256_maddubs_epi16(w_abs, x_sgn);
         __m256i prod32 = _mm256_madd_epi16(prod16, ones16);
         __m256 sc = _mm256_set1_ps(wb[b].scale * xb[b].scale);
+        acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(prod32), sc, acc);
+    }
+    return hsum256(acc);
+}
+
+static inline float avx2_dot_q8kv_q8(const BlockQ8KV* kb, const BlockQ8_0* qb, int32_t n_blocks) {
+    const __m256i ones16 = _mm256_set1_epi16(1);
+    __m256 acc = _mm256_setzero_ps();
+    for (int32_t b = 0; b < n_blocks; ++b) {
+        __m256i k32 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(kb[b].qs));
+        __m256i q32 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(qb[b].qs));
+        __m256i k_abs = _mm256_sign_epi8(k32, k32);
+        __m256i q_sgn = _mm256_sign_epi8(q32, k32);
+        __m256i prod16 = _mm256_maddubs_epi16(k_abs, q_sgn);
+        __m256i prod32 = _mm256_madd_epi16(prod16, ones16);
+        float ks = fp16_to_fp32_scalar(kb[b].scale_fp16);
+        __m256 sc = _mm256_set1_ps(ks * qb[b].scale);
         acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(prod32), sc, acc);
     }
     return hsum256(acc);
@@ -306,7 +361,7 @@ void matvec_specq(
 }
 
 // ---------------------------------------------------------------------------
-// Quest Upper-Bound Dot Product (AVX2 + F16C)
+// Quest Bounding-Box Dot Products (Classic alpha=1.0 & BasinKV alpha-weighted)
 // ---------------------------------------------------------------------------
 float quest_box_upper_dot_avx2(
     const float* q_fp32,
@@ -334,9 +389,46 @@ float quest_box_upper_dot_avx2(
     return res;
 }
 
+float quest_box_alpha_dot_avx2(
+    const float* q_fp32,
+    const uint16_t* k_min_fp16,
+    const uint16_t* k_max_fp16,
+    int32_t head_dim,
+    float alpha
+) {
+    if (alpha >= 0.999f) {
+        return quest_box_upper_dot_avx2(q_fp32, k_min_fp16, k_max_fp16, head_dim);
+    }
+    const __m256 v_half   = _mm256_set1_ps(0.5f);
+    const __m256 v_ahalf  = _mm256_set1_ps(0.5f * alpha);
+    const __m256 v_sign   = _mm256_set1_ps(-0.0f);
+    __m256 acc = _mm256_setzero_ps();
+    int32_t i = 0;
+    for (; i + 8 <= head_dim; i += 8) {
+        __m256 vq   = _mm256_loadu_ps(q_fp32 + i);
+        __m256 vlo  = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(k_min_fp16 + i)));
+        __m256 vhi  = _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(k_max_fp16 + i)));
+        __m256 vmid = _mm256_mul_ps(_mm256_add_ps(vlo, vhi), v_half);
+        __m256 vrad = _mm256_mul_ps(_mm256_sub_ps(vhi, vlo), v_ahalf);
+        __m256 vabs = _mm256_andnot_ps(v_sign, vq);
+        acc = _mm256_fmadd_ps(vq, vmid, acc);
+        acc = _mm256_fmadd_ps(vabs, vrad, acc);
+    }
+    float res = hsum256(acc);
+    for (; i < head_dim; ++i) {
+        float qv = q_fp32[i];
+        float lo = fp16_to_fp32_scalar(k_min_fp16[i]);
+        float hi = fp16_to_fp32_scalar(k_max_fp16[i]);
+        res += qv * (0.5f * (lo + hi)) + std::fabs(qv) * (0.5f * alpha * (hi - lo));
+    }
+    return res;
+}
+
 // ---------------------------------------------------------------------------
-// Exact Online-Softmax Sparse GQA Attention (AVX2 + F16C)
+// Exact Online-Softmax Sparse GQA Attention (FP16 & Q8_0 KV + Sparse-V Skip)
 // ---------------------------------------------------------------------------
+static constexpr float SPARSE_V_LOGIT_CUTOFF = -13.8f; // exp(-13.8) ≈ 1e-6 (below FP16 precision!)
+
 static inline float avx2_dot_fp32_fp16(const float* q, const uint16_t* k16, int32_t d) {
     __m256 acc = _mm256_setzero_ps();
     int32_t i = 0;
@@ -373,6 +465,37 @@ static inline void avx2_axpy_fp16(float* o, const uint16_t* v16, float w, int32_
     for (; i < d; ++i) o[i] += fp16_to_fp32_scalar(v16[i]) * w;
 }
 
+static inline void avx2_scale_and_axpy_q8kv(float* o, float scale_o, const BlockQ8KV* vb, float w, int32_t n_blocks) {
+    const __m256 vs = _mm256_set1_ps(scale_o);
+    for (int32_t b = 0; b < n_blocks; ++b) {
+        const float ws = w * fp16_to_fp32_scalar(vb[b].scale_fp16);
+        const __m256 vws = _mm256_set1_ps(ws);
+        const int8_t* qs = vb[b].qs;
+        float* ob = o + b * 32;
+        for (int g = 0; g < 4; ++g) {
+            __m128i q8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(qs + g * 8));
+            __m256  vf = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q8));
+            __m256  vo = _mm256_mul_ps(_mm256_loadu_ps(ob + g * 8), vs);
+            _mm256_storeu_ps(ob + g * 8, _mm256_fmadd_ps(vf, vws, vo));
+        }
+    }
+}
+
+static inline void avx2_axpy_q8kv(float* o, const BlockQ8KV* vb, float w, int32_t n_blocks) {
+    for (int32_t b = 0; b < n_blocks; ++b) {
+        const float ws = w * fp16_to_fp32_scalar(vb[b].scale_fp16);
+        const __m256 vws = _mm256_set1_ps(ws);
+        const int8_t* qs = vb[b].qs;
+        float* ob = o + b * 32;
+        for (int g = 0; g < 4; ++g) {
+            __m128i q8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(qs + g * 8));
+            __m256  vf = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q8));
+            __m256  vo = _mm256_loadu_ps(ob + g * 8);
+            _mm256_storeu_ps(ob + g * 8, _mm256_fmadd_ps(vf, vws, vo));
+        }
+    }
+}
+
 void sparse_gqa_attend_q_head_avx2_ex(
     const float* q_ptr,
     int32_t local_kv_idx,
@@ -398,8 +521,9 @@ void sparse_gqa_attend_q_head_avx2_ex(
     float l = 0.0f;
 
     for (int32_t pi = 0; pi < num_pages; ++pi) {
-        const uint16_t* k_head = pages[pi].chunk_base + static_cast<size_t>(local_kv_idx) * head_stride;
-        const uint16_t* v_head = pages[pi].chunk_base + kv_plane_elems + static_cast<size_t>(local_kv_idx) * head_stride;
+        const uint16_t* base = static_cast<const uint16_t*>(pages[pi].chunk_base);
+        const uint16_t* k_head = base + static_cast<size_t>(local_kv_idx) * head_stride;
+        const uint16_t* v_head = base + kv_plane_elems + static_cast<size_t>(local_kv_idx) * head_stride;
         const int32_t ntok = pages[pi].valid_tokens;
 
         for (int32_t t = 0; t < ntok; ++t) {
@@ -410,9 +534,12 @@ void sparse_gqa_attend_q_head_avx2_ex(
                 l = l * scale + 1.0f;
                 avx2_scale_and_axpy_fp16(o_ptr, scale, v_head + static_cast<size_t>(t) * head_dim, 1.0f, head_dim);
             } else {
-                float w = std::exp(score - m);
-                l += w;
-                avx2_axpy_fp16(o_ptr, v_head + static_cast<size_t>(t) * head_dim, w, head_dim);
+                float diff = score - m;
+                if (diff > SPARSE_V_LOGIT_CUTOFF) {
+                    float w = std::exp(diff);
+                    l += w;
+                    avx2_axpy_fp16(o_ptr, v_head + static_cast<size_t>(t) * head_dim, w, head_dim);
+                }
             }
         }
     }
@@ -430,9 +557,104 @@ void sparse_gqa_attend_q_head_avx2_ex(
                 l = l * scale + 1.0f;
                 avx2_scale_and_axpy_fp16(o_ptr, scale, vp, 1.0f, head_dim);
             } else {
-                float w = std::exp(score - m);
-                l += w;
-                avx2_axpy_fp16(o_ptr, vp, w, head_dim);
+                float diff = score - m;
+                if (diff > SPARSE_V_LOGIT_CUTOFF) {
+                    float w = std::exp(diff);
+                    l += w;
+                    avx2_axpy_fp16(o_ptr, vp, w, head_dim);
+                }
+            }
+        }
+    }
+
+    if (l > 0.0f) {
+        float inv_l = 1.0f / l;
+        __m256 vi = _mm256_set1_ps(inv_l);
+        int32_t i = 0;
+        for (; i + 8 <= head_dim; i += 8) {
+            _mm256_storeu_ps(o_ptr + i, _mm256_mul_ps(_mm256_loadu_ps(o_ptr + i), vi));
+        }
+        for (; i < head_dim; ++i) o_ptr[i] *= inv_l;
+    }
+}
+
+void sparse_gqa_attend_q_head_q8_avx2_ex(
+    const float* q_ptr,
+    int32_t local_kv_idx,
+    int32_t head_group_size,
+    int32_t page_tokens,
+    int32_t head_dim,
+    float kq_scale,
+    const PageSpan* pages,
+    int32_t num_pages,
+    const uint16_t* batch_k16,
+    const uint16_t* batch_v16,
+    int32_t num_kv_heads,
+    int32_t kv_head_idx,
+    int32_t intra_tokens,
+    float* o_ptr
+) {
+    const float scale_f = (kq_scale > 0.0f) ? kq_scale : (1.0f / std::sqrt(static_cast<float>(head_dim)));
+    const int32_t nb = head_dim / 32;
+    const size_t kv_plane_blocks = static_cast<size_t>(head_group_size) * page_tokens * nb;
+    const size_t head_stride_blk = static_cast<size_t>(page_tokens) * nb;
+
+    BlockQ8_0 q8_stack[16];
+    std::vector<BlockQ8_0> q8_heap;
+    BlockQ8_0* q8 = q8_stack;
+    if (nb > 16) {
+        q8_heap.resize(nb);
+        q8 = q8_heap.data();
+    }
+    quantize_row_q8_0(q_ptr, q8, head_dim);
+
+    std::memset(o_ptr, 0, static_cast<size_t>(head_dim) * sizeof(float));
+    float m = -std::numeric_limits<float>::infinity();
+    float l = 0.0f;
+
+    for (int32_t pi = 0; pi < num_pages; ++pi) {
+        const BlockQ8KV* base = static_cast<const BlockQ8KV*>(pages[pi].chunk_base);
+        const BlockQ8KV* k_head = base + static_cast<size_t>(local_kv_idx) * head_stride_blk;
+        const BlockQ8KV* v_head = base + kv_plane_blocks + static_cast<size_t>(local_kv_idx) * head_stride_blk;
+        const int32_t ntok = pages[pi].valid_tokens;
+
+        for (int32_t t = 0; t < ntok; ++t) {
+            float score = avx2_dot_q8kv_q8(k_head + static_cast<size_t>(t) * nb, q8, nb) * scale_f;
+            if (score > m) {
+                float scale = (l > 0.0f) ? std::exp(m - score) : 0.0f;
+                m = score;
+                l = l * scale + 1.0f;
+                avx2_scale_and_axpy_q8kv(o_ptr, scale, v_head + static_cast<size_t>(t) * nb, 1.0f, nb);
+            } else {
+                float diff = score - m;
+                if (diff > SPARSE_V_LOGIT_CUTOFF) {
+                    float w = std::exp(diff);
+                    l += w;
+                    avx2_axpy_q8kv(o_ptr, v_head + static_cast<size_t>(t) * nb, w, nb);
+                }
+            }
+        }
+    }
+
+    if (batch_k16 && batch_v16 && intra_tokens > 0) {
+        const size_t tok_stride = static_cast<size_t>(num_kv_heads) * head_dim;
+        const size_t head_off   = static_cast<size_t>(kv_head_idx) * head_dim;
+        for (int32_t t = 0; t < intra_tokens; ++t) {
+            const uint16_t* kp = batch_k16 + static_cast<size_t>(t) * tok_stride + head_off;
+            const uint16_t* vp = batch_v16 + static_cast<size_t>(t) * tok_stride + head_off;
+            float score = avx2_dot_fp32_fp16(q_ptr, kp, head_dim) * scale_f;
+            if (score > m) {
+                float scale = (l > 0.0f) ? std::exp(m - score) : 0.0f;
+                m = score;
+                l = l * scale + 1.0f;
+                avx2_scale_and_axpy_fp16(o_ptr, scale, vp, 1.0f, head_dim);
+            } else {
+                float diff = score - m;
+                if (diff > SPARSE_V_LOGIT_CUTOFF) {
+                    float w = std::exp(diff);
+                    l += w;
+                    avx2_axpy_fp16(o_ptr, vp, w, head_dim);
+                }
             }
         }
     }
@@ -460,7 +682,8 @@ void sparse_gqa_attend_q_head_avx2(
 ) {
     sparse_gqa_attend_q_head_avx2_ex(
         q_ptr, local_kv_idx, head_group_size, page_tokens, head_dim,
-        0.0f, pages, num_pages, nullptr, nullptr, 0, 0, 0, o_ptr
+        0.0f, pages, num_pages,
+        nullptr, nullptr, 0, 0, 0, o_ptr
     );
 }
 

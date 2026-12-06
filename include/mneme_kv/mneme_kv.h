@@ -1,8 +1,11 @@
 /*
- * mneme_kv.h — Pure C99 ABI for mneme-kv
+ * mneme_kv.h — Pure C99 ABI for mneme-kv v2.0
  * Zero-training Sparse KV-Cache Engine for CPU + RAM + NVMe SSD
- *   - Pure-RAM Sparse KV mode (8x-21x faster AVX2 attention at B=10-12.5%)
- *   - Hybrid 15-20% RAM + 80-85% NVMe mode (94-97% pure-RAM speed via SpecQ_Q4_Mid + OVERLAPPED I/O)
+ *   - Pure-RAM Sparse KV mode (AVX2/F16C + Sparse-V skip + optional Q8_0 KV)
+ *   - Hybrid 20% RAM + 80% NVMe mode (Win32 OVERLAPPED|NO_BUFFERING / POSIX Direct I/O)
+ *   - Quest alpha=0.25 radius weighting + 1-hop successor (b+1) co-fetch
+ *   - Mid-layer SpecQ_Q4_Mid AND exact-fallback Cross-Step Async Prefetch
+ *   - Native-sparse external-index mode (e.g., Qwen4 QSA hybrid DeltaNet+GQA)
  */
 #ifndef MNEME_KV_H
 #define MNEME_KV_H
@@ -40,25 +43,36 @@ typedef enum mneme_kv_eviction_mode {
     MNEME_KV_EVICT_S3FIFO  = 2
 } mneme_kv_eviction_mode_t;
 
-typedef struct mneme_kv_config {
-    int32_t num_layers;         /* e.g. 28 (Qwen2.5-7B), 24 (Qwen1.5-MoE) */
-    int32_t num_q_heads;        /* e.g. 28 */
-    int32_t num_kv_heads;       /* e.g. 4 (GQA) or 16 (MHA) */
-    int32_t head_dim;           /* e.g. 128 */
-    int32_t page_tokens;        /* default 32 tokens/page */
-    int32_t max_seq_len;        /* max context tokens, e.g. 131072 */
-    int32_t head_group_size;    /* KV heads coalesced per NVMe page (default 4 -> 64 KiB @ 32 tok, d=128 fp16) */
+typedef enum mneme_kv_quant_mode {
+    MNEME_KV_QUANT_FP16 = 0, /* IEEE-754 binary16 K/V pages */
+    MNEME_KV_QUANT_Q8_0 = 1  /* Group-32 symmetric INT8 + FP16 scale (~1.88x smaller RAM & NVMe I/O) */
+} mneme_kv_quant_mode_t;
 
-    float   attn_budget_frac;   /* active sparse attention fraction B, e.g. 0.125 (12.5%) or 0.10 (10%) */
+typedef struct mneme_kv_config {
+    int32_t num_layers;         /* e.g. 28 (MiniCPM5/Qwen2.5), 10 (Qwen4 full-attn layers) */
+    int32_t num_q_heads;        /* e.g. 16 or 28 */
+    int32_t num_kv_heads;       /* e.g. 2, 4, or 8 */
+    int32_t head_dim;           /* e.g. 128 or 256 (multiple of 32 for Q8_0 KV) */
+    int32_t page_tokens;        /* default 32 tokens/page */
+    int32_t max_seq_len;        /* max context tokens, e.g. 131072 or 262144 */
+    int32_t head_group_size;    /* KV heads coalesced per NVMe page */
+
+    float   attn_budget_frac;   /* active sparse attention fraction B, e.g. 0.125 (12.5%) */
     int32_t sink_pages;         /* pinned initial pages (default 2 = 64 tokens) */
     int32_t recent_pages;       /* pinned recent window pages (default 4 = 128 tokens) */
 
     float   ram_fraction;       /* 1.0 = Pure-RAM Sparse KV (no SSD); 0.15..0.25 = Hybrid RAM+NVMe (default 0.20) */
     int32_t eviction_mode;      /* mneme_kv_eviction_mode_t (default AUTO) */
     int32_t num_threads;        /* CPU AVX2 threads for SpecQ + sparse attention (0 = auto physical cores) */
-    float   rope_theta;         /* RoPE base frequency, e.g. 1000000.0f for Qwen2.5 */
+    float   rope_theta;         /* RoPE base frequency, e.g. 1000000.0f */
 
     const char* nvme_slab_path; /* path on NVMe SSD for hybrid mode; NULL or "" if ram_fraction >= 1.0 */
+
+    /* ---- v2.0 extensions (initialized to optimal defaults by mneme_kv_default_config) ---- */
+    float   quest_alpha;                /* Quest radius weight in [0,1]; default 0.25f (1.0f = classic Quest) */
+    int32_t enable_successor_cofetch;   /* 1 = co-fetch (b+1) boundary page for top picks within budget (default 1) */
+    int32_t enable_cross_step_prefetch; /* 1 = auto async prefetch layer+1 after decode step (exact fallback, default 1) */
+    int32_t kv_quant_mode;              /* mneme_kv_quant_mode_t: 0=FP16 (default), 1=Q8_0 (~1.88x smaller) */
 } mneme_kv_config_t;
 
 typedef struct mneme_kv_stats {
@@ -76,7 +90,7 @@ typedef struct mneme_kv_stats {
     int32_t  active_eviction_policy; /* 1=LRU, 2=S3-FIFO */
 } mneme_kv_stats_t;
 
-/* Populate config with proven Pareto defaults (B=12.5%, R=20% RAM / 80% NVMe, 64 KiB coalesced, AUTO LRU/S3-FIFO) */
+/* Populate config with v2.0 Pareto defaults (B=12.5%, R=20/80, alpha=0.25, b+1 co-fetch, cross-step async) */
 MNEME_KV_API void mneme_kv_default_config(mneme_kv_config_t* cfg);
 
 /* Create / destroy engine */
@@ -93,11 +107,8 @@ MNEME_KV_API int mneme_kv_truncate(mneme_kv_handle_t* h, int32_t new_seq_len);
  * Combined causal append + GQA attention step for `n_tokens` starting at `pos0` (prefill or decode).
  * Automatically truncates `layer` back to `pos0` if `seq_len[layer] > pos0`.
  * Attends 100% densely while `pos0 + n_tokens <= dense_threshold` (e.g. 2048), else sparse Quest top-B.
- *   q_rot_fp32: [n_tokens][num_q_heads * head_dim]
- *   k_rot_fp32: [n_tokens][num_kv_heads * head_dim]
- *   v_fp32:     [n_tokens][num_kv_heads * head_dim]
- *   out_fp32:   [n_tokens][num_q_heads * head_dim]
- *   kq_scale:   attention logit scale (<= 0 uses 1/sqrt(head_dim))
+ * On decode (`n_tokens == 1`) with `enable_cross_step_prefetch`, automatically submits non-blocking async
+ * NVMe prefetch for `layer + 1` before returning (overlapped with Layer L's FFN/MoE, exact Quest fallback).
  */
 MNEME_KV_API int mneme_kv_step_batch_fp32(
     mneme_kv_handle_t* h,
@@ -113,11 +124,27 @@ MNEME_KV_API int mneme_kv_step_batch_fp32(
 );
 
 /*
- * Append 1 token's post-RoPE K and V to layer L.
- * k_fp16 / v_fp16: [num_kv_heads * head_dim] IEEE-754 binary16 (uint16_t).
- * Automatically updates Quest min/max bounding box and flushes cold pages to NVMe when RAM tier is full.
- * Returns 0 on success, non-zero on error.
+ * Exact external-selection sparse GQA step (for native-sparse models such as Qwen4 QSA).
+ * `sel_cells`: [n_tokens][n_sel_per_tok] int32 KV cell indices selected by the model's native indexer.
+ * Invalid/sentinel indices (< 0 or >= pos0 + n_tokens) are ignored. Pages containing selected cells are
+ * fetched from the 20/80 RAM/NVMe tier with zero extra approximation error relative to the native indexer.
  */
+MNEME_KV_API int mneme_kv_step_batch_qsa_fp32(
+    mneme_kv_handle_t* h,
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    const int32_t* sel_cells,
+    int32_t n_sel_per_tok
+);
+
+/* Append 1 token's post-RoPE K and V to layer L. */
 MNEME_KV_API int mneme_kv_append_token_fp16(
     mneme_kv_handle_t* h,
     int32_t layer,
@@ -125,7 +152,6 @@ MNEME_KV_API int mneme_kv_append_token_fp16(
     const uint16_t* v_fp16
 );
 
-/* Convenience fp32 overload (converts to fp16 internally with F16C/AVX2) */
 MNEME_KV_API int mneme_kv_append_token_fp32(
     mneme_kv_handle_t* h,
     int32_t layer,
@@ -133,50 +159,39 @@ MNEME_KV_API int mneme_kv_append_token_fp32(
     const float* v_fp32
 );
 
-/*
- * Mid-layer Speculative Prefetch for layer (layer + 1):
- * Call right AFTER layer L's attention output residual add (h_mid), BEFORE layer L's FFN/MoE!
- *   - Applies RMSNorm(h_mid, rms_w_next, rms_eps) -> Q4_0/Q8_0/fp32 W_Q^{(L+1)} -> RoPE(pos)
- *   - Scores Quest min/max bounding boxes for layer (layer + 1)
- *   - Submits non-blocking OVERLAPPED NVMe reads to dedicated I/O worker thread (~1 us submit!)
- * Returns number of NVMe chunks queued (>= 0), or negative on error.
- */
+/* Mid-layer Speculative Prefetch for layer (current_layer + 1) using Q4/Q8/FP32 W_Q */
 MNEME_KV_API int mneme_kv_prefetch_next_mid(
     mneme_kv_handle_t* h,
     int32_t current_layer,
-    const float* h_mid_fp32,        /* [hidden_size = num_q_heads * head_dim] */
-    int32_t pos,                    /* RoPE token position */
-    const float* rms_w_next,        /* [hidden_size] RMSNorm weight of layer+1 (NULL to skip RMSNorm if pre-normed) */
-    float rms_eps,                  /* e.g. 1e-6f */
-    const void* wq_next_data,       /* packed Q4_0 / Q8_0 / fp32 [hidden_size x hidden_size] */
-    int32_t wq_type,                /* mneme_kv_wq_type_t */
-    const float* wq_next_bias       /* [hidden_size] optional bias (NULL if none) */
+    const float* h_mid_fp32,
+    int32_t pos,
+    const float* rms_w_next,
+    float rms_eps,
+    const void* wq_next_data,
+    int32_t wq_type,
+    const float* wq_next_bias
 );
 
-/*
- * Direct prefetch when caller already computed speculative post-RoPE q_hat_{L+1} [num_q_heads * head_dim].
- */
+/* Direct prefetch when caller already computed speculative post-RoPE q_hat_{L+1} */
 MNEME_KV_API int mneme_kv_prefetch_next_from_q(
     mneme_kv_handle_t* h,
     int32_t next_layer,
     const float* q_hat_rot_fp32
 );
 
-/*
- * Sparse (or Dense if seq_len <= budget) GQA Attention for `layer`:
- *   - If async prefetch was submitted for `layer`, waits on dedicated I/O thread (0 ms if overlapped!)
- *     and directly uses prefetched top-B pages (Mode A: proven +0.014..+0.050 dPPL, 100% NIAH!).
- *   - Otherwise scores Quest boxes synchronously with q_rot_fp32 (exact Quest_0NN_Sync).
- *   - Computes exact AVX2 sparse attention over selected pages (sink + recent + top-B + partial tail page)
- *     and writes [num_q_heads * head_dim] float32 result to out_fp32.
- * Returns 0 on success.
- */
+/* Exact-fallback temporal cross-step prefetch for layer (current_layer + 1) using step t-1 active pages */
+MNEME_KV_API int mneme_kv_prefetch_next_cross_step(
+    mneme_kv_handle_t* h,
+    int32_t current_layer
+);
+
+/* Sparse (or Dense if dense_override != 0) GQA Attention for `layer` */
 MNEME_KV_API int mneme_kv_attend_layer(
     mneme_kv_handle_t* h,
     int32_t layer,
-    const float* q_rot_fp32,        /* [num_q_heads * head_dim] post-RoPE query */
-    float* out_fp32,                /* [num_q_heads * head_dim] output */
-    int32_t dense_override          /* 0 = normal sparse top-B; 1 = exact 100% dense (for testing/short ctx) */
+    const float* q_rot_fp32,
+    float* out_fp32,
+    int32_t dense_override
 );
 
 /* Query runtime counters & current sequence length */

@@ -12,21 +12,25 @@ extern "C" {
 MNEME_KV_API void mneme_kv_default_config(mneme_kv_config_t* cfg) {
     if (!cfg) return;
     std::memset(cfg, 0, sizeof(*cfg));
-    cfg->num_layers       = 28;
-    cfg->num_q_heads      = 28;
-    cfg->num_kv_heads     = 4;
-    cfg->head_dim         = 128;
-    cfg->page_tokens      = 32;
-    cfg->max_seq_len      = 131072;
-    cfg->head_group_size  = 4;      /* 64 KiB coalesced NVMe page */
-    cfg->attn_budget_frac = 0.125f; /* 12.5% active attention budget */
-    cfg->sink_pages       = 2;
-    cfg->recent_pages     = 4;
-    cfg->ram_fraction     = 0.20f;  /* 20% RAM / 80% NVMe proven Pareto knee */
-    cfg->eviction_mode    = MNEME_KV_EVICT_AUTO;
-    cfg->num_threads      = 0;      /* auto */
-    cfg->rope_theta       = 1000000.0f;
-    cfg->nvme_slab_path   = nullptr;
+    cfg->num_layers                 = 28;
+    cfg->num_q_heads                = 28;
+    cfg->num_kv_heads               = 4;
+    cfg->head_dim                   = 128;
+    cfg->page_tokens                = 32;
+    cfg->max_seq_len                = 131072;
+    cfg->head_group_size            = 4;
+    cfg->attn_budget_frac           = 0.125f;
+    cfg->sink_pages                 = 2;
+    cfg->recent_pages               = 4;
+    cfg->ram_fraction               = 0.20f;
+    cfg->eviction_mode              = MNEME_KV_EVICT_AUTO;
+    cfg->num_threads                = 0;
+    cfg->rope_theta                 = 1000000.0f;
+    cfg->nvme_slab_path             = nullptr;
+    cfg->quest_alpha                = 0.25f;
+    cfg->enable_successor_cofetch   = 1;
+    cfg->enable_cross_step_prefetch = 1;
+    cfg->kv_quant_mode              = MNEME_KV_QUANT_FP16;
 }
 
 MNEME_KV_API mneme_kv_handle_t* mneme_kv_create(const mneme_kv_config_t* cfg) {
@@ -66,6 +70,23 @@ MNEME_KV_API int mneme_kv_step_batch_fp32(
     return h ? h->engine.step_batch_fp32(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold) : -1;
 }
 
+MNEME_KV_API int mneme_kv_step_batch_qsa_fp32(
+    mneme_kv_handle_t* h,
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    const int32_t* sel_cells,
+    int32_t n_sel_per_tok
+) {
+    return h ? h->engine.step_batch_qsa_fp32(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok) : -1;
+}
+
 MNEME_KV_API int mneme_kv_append_token_fp16(mneme_kv_handle_t* h, int32_t layer, const uint16_t* k_fp16, const uint16_t* v_fp16) {
     return h ? h->engine.append_token_fp16(layer, k_fp16, v_fp16) : -1;
 }
@@ -91,6 +112,10 @@ MNEME_KV_API int mneme_kv_prefetch_next_mid(
 
 MNEME_KV_API int mneme_kv_prefetch_next_from_q(mneme_kv_handle_t* h, int32_t next_layer, const float* q_hat_rot_fp32) {
     return h ? h->engine.prefetch_next_from_q(next_layer, q_hat_rot_fp32) : -1;
+}
+
+MNEME_KV_API int mneme_kv_prefetch_next_cross_step(mneme_kv_handle_t* h, int32_t current_layer) {
+    return h ? h->engine.prefetch_next_cross_step(current_layer) : -1;
 }
 
 MNEME_KV_API int mneme_kv_attend_layer(mneme_kv_handle_t* h, int32_t layer, const float* q_rot_fp32, float* out_fp32, int32_t dense_override) {

@@ -36,6 +36,20 @@ public:
         int32_t dense_threshold
     );
 
+    int step_batch_qsa_fp32(
+        int32_t layer,
+        int32_t pos0,
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        const float* k_rot_fp32,
+        const float* v_fp32,
+        float* out_fp32,
+        float kq_scale,
+        int32_t dense_threshold,
+        const int32_t* sel_cells,
+        int32_t n_sel_per_tok
+    );
+
     int prefetch_next_mid(
         int32_t current_layer,
         const float* h_mid_fp32,
@@ -48,6 +62,9 @@ public:
     );
 
     int prefetch_next_from_q(int32_t next_layer, const float* q_hat_rot_fp32);
+
+    // Exact-fallback temporal cross-step prefetch for layer (current_layer + 1)
+    int prefetch_next_cross_step(int32_t current_layer);
 
     int attend_layer(
         int32_t layer,
@@ -67,7 +84,6 @@ private:
         AdaptivePageCache cache;
         uint8_t* slab_ram = nullptr; // 4 KiB-aligned RAM pool: ram_slots * chunk_disk_bytes
         int32_t ram_slots = 0;
-        // Track whether each logical page_id has already been persisted to NVMe slab
         std::vector<uint8_t> on_disk;
     };
 
@@ -79,9 +95,24 @@ private:
         return gp.slab_ram + static_cast<size_t>(slot_id) * chunk_disk_bytes_;
     }
 
+    int step_batch_impl(
+        int32_t layer,
+        int32_t pos0,
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        const float* k_rot_fp32,
+        const float* v_fp32,
+        float* out_fp32,
+        float kq_scale,
+        int32_t dense_threshold,
+        const int32_t* sel_cells,
+        int32_t n_sel_per_tok
+    );
+
     int32_t compute_budget_pages(int32_t num_complete_pages) const;
     void update_auto_policy(int32_t layer, int32_t num_complete_pages);
     void flush_page_if_needed(int32_t layer, int32_t group, int32_t page_id, int32_t slot_id);
+    void drain_inflight_reads();
 
     EngineConfig cfg_;
     bool valid_ = false;
@@ -93,13 +124,14 @@ private:
     QuestIndex quest_;
     NvmeAsyncStore nvme_;
 
-    // [layer][group]
     std::vector<std::vector<GroupPool>> pools_;
-    // Partial (currently filling) tail page in RAM per [layer][group]
     std::vector<std::vector<uint8_t*>> tail_pages_;
     std::vector<int32_t> seq_len_;
 
-    // Scratch buffers for Speculative_Q (zero allocations during decode!)
+    // Last selected dynamic pages per [layer][group] for zero-error temporal cross-step prefetch!
+    std::vector<std::vector<std::vector<int32_t>>> last_selected_pages_;
+
+    // Scratch buffers
     std::vector<float> scratch_norm_;
     std::vector<float> scratch_q_;
     std::vector<uint16_t> scratch_k16_;
@@ -107,10 +139,11 @@ private:
     std::vector<uint16_t> batch_k16_;
     std::vector<uint16_t> batch_v16_;
 
-    // Pending async prefetch state (double-buffered between Layer L and Layer L+1)
+    // Pending async prefetch state
     int32_t inflight_layer_ = -1;
-    std::vector<std::vector<int32_t>> inflight_selected_pages_; // [group] -> page IDs
-    std::vector<std::vector<int32_t>> inflight_slot_ids_;       // [group] -> RAM slot IDs
+    bool    inflight_is_hint_ = false; // true = pure I/O warm-up (still run exact Quest/QSA!), false = Mode A SpecQ
+    std::vector<std::vector<int32_t>> inflight_selected_pages_;
+    std::vector<std::vector<int32_t>> inflight_slot_ids_;
 
     mneme_kv_stats_t stats_{};
 };

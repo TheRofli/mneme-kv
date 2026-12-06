@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -20,6 +21,15 @@ struct BlockQ8_0 {
 };
 static_assert(sizeof(BlockQ8_0) == 36, "BlockQ8_0 must be 36 bytes");
 
+// Compact group-32 Q8_0 KV block (fp16 scale + 32 int8 values = 34 bytes vs 64 bytes FP16 -> 1.88x smaller!)
+#pragma pack(push, 2)
+struct BlockQ8KV {
+    uint16_t scale_fp16;
+    int8_t   qs[32];
+};
+#pragma pack(pop)
+static_assert(sizeof(BlockQ8KV) == 34, "BlockQ8KV must be 34 bytes");
+
 struct EngineConfig {
     int32_t num_layers = 28;
     int32_t num_q_heads = 28;
@@ -40,14 +50,29 @@ struct EngineConfig {
 
     std::string nvme_slab_path;
 
+    // v2.0 features
+    float   quest_alpha = 0.25f;             // BasinKV radius weight (1.0f = unweighted Quest)
+    bool    enable_successor_cofetch = true; // 1-hop (b+1) boundary co-fetch within budget
+    bool    enable_cross_step_prefetch = true;
+    int32_t kv_quant_mode = MNEME_KV_QUANT_FP16;
+
     int32_t hidden_size() const { return num_q_heads * head_dim; }
     int32_t gqa_group_size() const { return num_q_heads / num_kv_heads; }
     int32_t num_head_groups() const { return num_kv_heads / head_group_size; }
     int32_t max_pages() const { return (max_seq_len + page_tokens - 1) / page_tokens; }
+    bool    is_q8_kv() const { return kv_quant_mode == MNEME_KV_QUANT_Q8_0; }
 
-    // Exact bytes of ONE coalesced KV page chunk (K + V for `head_group_size` heads, `page_tokens`, `head_dim` fp16)
+    // Byte size of ONE token's K (or V) vector for a single KV head
+    size_t kv_vec_bytes() const {
+        if (is_q8_kv()) {
+            return static_cast<size_t>(head_dim / 32) * sizeof(BlockQ8KV);
+        }
+        return static_cast<size_t>(head_dim) * sizeof(uint16_t);
+    }
+
+    // Exact bytes of ONE coalesced KV page chunk (K + V for `head_group_size` heads, `page_tokens`)
     size_t chunk_payload_bytes() const {
-        return static_cast<size_t>(2) * head_group_size * page_tokens * head_dim * sizeof(uint16_t);
+        return static_cast<size_t>(2) * head_group_size * page_tokens * kv_vec_bytes();
     }
 
     // 4 KiB sector-aligned disk stride for FILE_FLAG_NO_BUFFERING
@@ -77,6 +102,11 @@ struct EngineConfig {
         e.num_threads = c.num_threads;
         e.rope_theta = (c.rope_theta > 0.0f) ? c.rope_theta : 1000000.0f;
         if (c.nvme_slab_path) e.nvme_slab_path = c.nvme_slab_path;
+        // Clamp quest_alpha cleanly (if struct was zero-initialized without default_config, fall back to 0.25f)
+        e.quest_alpha = (c.quest_alpha > 0.0f && c.quest_alpha <= 1.0f) ? c.quest_alpha : 0.25f;
+        e.enable_successor_cofetch = (c.enable_successor_cofetch != 0);
+        e.enable_cross_step_prefetch = (c.enable_cross_step_prefetch != 0);
+        e.kv_quant_mode = (c.kv_quant_mode == MNEME_KV_QUANT_Q8_0) ? MNEME_KV_QUANT_Q8_0 : MNEME_KV_QUANT_FP16;
         return e;
     }
 };

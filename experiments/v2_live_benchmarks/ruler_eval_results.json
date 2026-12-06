@@ -1,0 +1,356 @@
+{
+  "minicpm5_16k": {
+    "dense_fp16": {
+      "S-NIAH-50": {
+        "tag": "mc16_dense_fp16_S-NIAH-50",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 86.5,
+        "tg_tps": 7.7,
+        "wall_s": 117.5,
+        "answer": "QX-8274-LYRA"
+      },
+      "MK-NIAH": {
+        "tag": "mc16_dense_fp16_MK-NIAH",
+        "score": 1.0,
+        "hits": 2,
+        "total": 2,
+        "pp_tps": 87.8,
+        "tg_tps": 7.7,
+        "wall_s": 116.3,
+        "answer": "Gallery Beta: M4-8821-COBALT   Gallery Delta: T2-1467-FALCON"
+      },
+      "VT-4hop": {
+        "tag": "mc16_dense_fp16_VT-4hop",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 86.5,
+        "tg_tps": 7.7,
+        "wall_s": 118.0,
+        "answer": "VAR_OMEGA = VAR_GAMMA = VAR_BETA = VAR_ALPHA = 73915.  **73915**"
+      },
+      "CWE-top5": {
+        "tag": "mc16_dense_fp16_CWE-top5",
+        "score": 1.0,
+        "hits": 5,
+        "total": 5,
+        "pp_tps": 85.1,
+        "tg_tps": 7.4,
+        "wall_s": 117.6,
+        "answer": "amber, cobalt, granite, lotus, zephyr"
+      }
+    },
+    "mneme_v1_a10": {
+      "S-NIAH-50": {
+        "tag": "mc16_mneme_v1_a10_S-NIAH-50",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 80.1,
+        "tg_tps": 14.8,
+        "wall_s": 123.2,
+        "answer": "QX-8274-LYRA"
+      },
+      "MK-NIAH": {
+        "tag": "mc16_mneme_v1_a10_MK-NIAH",
+        "score": 0.0,
+        "hits": 0,
+        "total": 2,
+        "pp_tps": 80.0,
+        "tg_tps": 15.3,
+        "wall_s": 125.5,
+        "answer": "Gallery Beta: M4-5590-QUARTZ   Gallery Delta: M4-8826-QUARTZ"
+      },
+      "VT-4hop": {
+        "tag": "mc16_mneme_v1_a10_VT-4hop",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 79.3,
+        "tg_tps": 15.1,
+        "wall_s": 125.7,
+        "answer": "VAR_OMEGA = VAR_BETA = VAR_ALPHA = 73915."
+      },
+      "CWE-top5": {
+        "tag": "mc16_mneme_v1_a10_CWE-top5",
+        "score": 1.0,
+        "hits": 5,
+        "total": 5,
+        "pp_tps": 79.3,
+        "tg_tps": 15.3,
+        "wall_s": 128.7,
+        "answer": "granite, amber, cobalt, lotus, zephyr"
+      }
+    },
+    "mneme_v2_fp16": {
+      "S-NIAH-50": {
+        "tag": "mc16_mneme_v2_fp16_S-NIAH-50",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 80.5,
+        "tg_tps": 12.0,
+        "wall_s": 128.8,
+        "answer": "QX-8274-LYRA"
+      },
+      "MK-NIAH": {
+        "tag": "mc16_mneme_v2_fp16_MK-NIAH",
+        "score": 1.0,
+        "hits": 2,
+        "total": 2,
+        "pp_tps": 79.6,
+        "tg_tps": 13.8,
+        "wall_s": 130.0,
+        "answer": "Gallery Beta: M4-8821-COBALT   Gallery Delta: T2-1467-FALCON"
+      },
+      "VT-4hop": {
+        "tag": "mc16_mneme_v2_fp16_VT-4hop",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 79.1,
+        "tg_tps": 13.3,
+        "wall_s": 126.8,
+        "answer": "VAR_OMEGA = VAR_GAMMA = VAR_BETA = VAR_ALPHA = 73915.  **73915**"
+      },
+      "CWE-top5": {
+        "tag": "mc16_mneme_v2_fp16_CWE-top5",
+        "score": 1.0,
+        "hits": 5,
+        "total": 5,
+        "pp_tps": 77.0,
+        "tg_tps": 12.1,
+        "wall_s": 129.2,
+        "answer": "granite, lotus, zephyr, amber, cobalt"
+      }
+    },
+    "mneme_v2_q8": {
+      "S-NIAH-50": {
+        "tag": "mc16_mneme_v2_q8_S-NIAH-50",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 77.5,
+        "tg_tps": 12.4,
+        "wall_s": 127.5,
+        "answer": "QX-8274-LYRA"
+      },
+      "MK-NIAH": {
+        "tag": "mc16_mneme_v2_q8_MK-NIAH",
+        "score": 1.0,
+        "hits": 2,
+        "total": 2,
+        "pp_tps": 71.5,
+        "tg_tps": 8.6,
+        "wall_s": 141.2,
+        "answer": "Gallery Beta: M4-8821-COBALT   Gallery Delta: T2-1467-FALCON"
+      },
+      "VT-4hop": {
+        "tag": "mc16_mneme_v2_q8_VT-4hop",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 66.1,
+        "tg_tps": 13.4,
+        "wall_s": 157.2,
+        "answer": "VAR_OMEGA = VAR_GAMMA = VAR_BETA = VAR_ALPHA = 73915.  **73915**"
+      },
+      "CWE-top5": {
+        "tag": "mc16_mneme_v2_q8_CWE-top5",
+        "score": 1.0,
+        "hits": 5,
+        "total": 5,
+        "pp_tps": 81.0,
+        "tg_tps": 12.6,
+        "wall_s": 122.8,
+        "answer": "amber, cobalt, granite, lotus, zephyr"
+      }
+    }
+  },
+  "qwen4_16k": {
+    "stock_qsa_fp16": {
+      "S-NIAH-50": {
+        "tag": "q416_stock_qsa_fp16_S-NIAH-50",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 46.9,
+        "tg_tps": 5.9,
+        "wall_s": 241.3,
+        "answer": "QX-8274-LYRA"
+      },
+      "MK-NIAH": {
+        "tag": "q416_stock_qsa_fp16_MK-NIAH",
+        "score": 1.0,
+        "hits": 2,
+        "total": 2,
+        "pp_tps": 49.2,
+        "tg_tps": 6.5,
+        "wall_s": 228.7,
+        "answer": "The official catalog numbers for the two requested galleries are:  *   **Gallery Beta:** M4-8821-COBALT *   **Gallery Delta:** T2-1467-FALCON"
+      },
+      "VT-4hop": {
+        "tag": "q416_stock_qsa_fp16_VT-4hop",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 52.5,
+        "tg_tps": 6.8,
+        "wall_s": 218.0,
+        "answer": "73915.  The chain is VAR_ALPHA = 73915, then VAR_BETA = VAR_ALPHA, VAR_GAMMA = VAR_BETA, VAR_OMEGA = VAR_GAMMA, so VAR_OMEGA = 73915."
+      },
+      "CWE-top5": {
+        "tag": "q416_stock_qsa_fp16_CWE-top5",
+        "score": 1.0,
+        "hits": 5,
+        "total": 5,
+        "pp_tps": 49.4,
+        "tg_tps": 6.8,
+        "wall_s": 230.4,
+        "answer": "The 5 most frequent TAG words are:  1. **granite** 2. **cobalt** 3. **amber** 4. **lotus** 5. **zephyr**"
+      }
+    },
+    "mneme_v2_qsa_q8": {
+      "S-NIAH-50": {
+        "tag": "q416_mneme_v2_qsa_q8_S-NIAH-50",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 46.9,
+        "tg_tps": 6.4,
+        "wall_s": 232.2,
+        "answer": "QX-8274-LYRA"
+      },
+      "MK-NIAH": {
+        "tag": "q416_mneme_v2_qsa_q8_MK-NIAH",
+        "score": 1.0,
+        "hits": 2,
+        "total": 2,
+        "pp_tps": 49.8,
+        "tg_tps": 6.7,
+        "wall_s": 225.8,
+        "answer": "Based on the museum archive provided, here are the official catalog numbers:  *   **Gallery Beta:** M4-8821-COBALT *   **Gallery Delta:** T2-1467-FALCON"
+      },
+      "VT-4hop": {
+        "tag": "q416_mneme_v2_qsa_q8_VT-4hop",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 48.4,
+        "tg_tps": 6.8,
+        "wall_s": 242.9,
+        "answer": "The chain of assignments is as follows:  1. **VAR_ALPHA = 73915** (assigned at [REC 0044]) 2. **VAR_BETA = VAR_ALPHA** → VAR_BETA = 73915 (assigned at [REC 0101]) 3. **VAR_GAMMA = VAR_BETA** → VAR_GAMMA = 73915 (assigned at [REC 0157]) 4. *"
+      },
+      "CWE-top5": {
+        "tag": "q416_mneme_v2_qsa_q8_CWE-top5",
+        "score": 1.0,
+        "hits": 5,
+        "total": 5,
+        "pp_tps": 48.6,
+        "tg_tps": 6.9,
+        "wall_s": 268.0,
+        "answer": "The 5 most frequent TAG words are:  1. **granite** 2. **amber** 3. **cobalt** 4. **lotus** 5. **zephyr**"
+      }
+    }
+  },
+  "minicpm5_32k": {
+    "dense_fp16": {
+      "MK-NIAH": {
+        "tag": "mc32_dense_fp16_MK-NIAH",
+        "score": 1.0,
+        "hits": 2,
+        "total": 2,
+        "pp_tps": 60.3,
+        "tg_tps": 4.7,
+        "wall_s": 327.7,
+        "answer": "Gallery Beta: M4-8821-COBALT   Gallery Delta: T2-1467-FALCON"
+      },
+      "VT-4hop": {
+        "tag": "mc32_dense_fp16_VT-4hop",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 60.7,
+        "tg_tps": 4.7,
+        "wall_s": 325.6,
+        "answer": "VAR_OMEGA = VAR_GAMMA = VAR_BETA = VAR_ALPHA = 73915.  **73915**"
+      },
+      "CWE-top5": {
+        "tag": "mc32_dense_fp16_CWE-top5",
+        "score": 1.0,
+        "hits": 5,
+        "total": 5,
+        "pp_tps": 61.8,
+        "tg_tps": 4.7,
+        "wall_s": 307.4,
+        "answer": "amber, cobalt, granite, lotus, zephyr"
+      }
+    },
+    "mneme_v1_a10": {
+      "MK-NIAH": {
+        "tag": "mc32_mneme_v1_a10_MK-NIAH",
+        "score": 1.0,
+        "hits": 2,
+        "total": 2,
+        "pp_tps": 65.1,
+        "tg_tps": 12.2,
+        "wall_s": 300.4,
+        "answer": "Gallery Beta: M4-8821-COBALT   Gallery Delta: T2-1467-FALCON"
+      },
+      "VT-4hop": {
+        "tag": "mc32_mneme_v1_a10_VT-4hop",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 65.5,
+        "tg_tps": 12.1,
+        "wall_s": 297.6,
+        "answer": "VAR_OMEGA = VAR_BETA = VAR_ALPHA = 73915."
+      },
+      "CWE-top5": {
+        "tag": "mc32_mneme_v1_a10_CWE-top5",
+        "score": 0.4,
+        "hits": 2,
+        "total": 5,
+        "pp_tps": 66.0,
+        "tg_tps": 13.0,
+        "wall_s": 295.8,
+        "answer": "[REC 0000] Distributed transaction managers coordinate two-phase commit protocols across partitioned storage nodes so that durability and serializability hold even across unexpected power failures or network partitions. [TAGS 0001] granite "
+      }
+    },
+    "mneme_v2_q8": {
+      "MK-NIAH": {
+        "tag": "mc32_mneme_v2_q8_MK-NIAH",
+        "score": 1.0,
+        "hits": 2,
+        "total": 2,
+        "pp_tps": 67.1,
+        "tg_tps": 10.6,
+        "wall_s": 291.9,
+        "answer": "Gallery Beta: M4-8821-COBALT   Gallery Delta: T2-1467-FALCON"
+      },
+      "VT-4hop": {
+        "tag": "mc32_mneme_v2_q8_VT-4hop",
+        "score": 1.0,
+        "hits": 1,
+        "total": 1,
+        "pp_tps": 67.4,
+        "tg_tps": 10.9,
+        "wall_s": 290.7,
+        "answer": "VAR_OMEGA = VAR_GAMMA = VAR_BETA = VAR_ALPHA = 73915.  **73915**"
+      },
+      "CWE-top5": {
+        "tag": "mc32_mneme_v2_q8_CWE-top5",
+        "score": 1.0,
+        "hits": 5,
+        "total": 5,
+        "pp_tps": 68.1,
+        "tg_tps": 10.7,
+        "wall_s": 278.3,
+        "answer": "amber, granite, lotus, zephyr, cobalt"
+      }
+    }
+  }
+}
