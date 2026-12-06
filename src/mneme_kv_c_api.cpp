@@ -47,6 +47,25 @@ MNEME_KV_API void mneme_kv_reset(mneme_kv_handle_t* h) {
     if (h) h->engine.reset();
 }
 
+MNEME_KV_API int mneme_kv_truncate(mneme_kv_handle_t* h, int32_t new_seq_len) {
+    return h ? h->engine.truncate(new_seq_len) : -1;
+}
+
+MNEME_KV_API int mneme_kv_step_batch_fp32(
+    mneme_kv_handle_t* h,
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold
+) {
+    return h ? h->engine.step_batch_fp32(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold) : -1;
+}
+
 MNEME_KV_API int mneme_kv_append_token_fp16(mneme_kv_handle_t* h, int32_t layer, const uint16_t* k_fp16, const uint16_t* v_fp16) {
     return h ? h->engine.append_token_fp16(layer, k_fp16, v_fp16) : -1;
 }

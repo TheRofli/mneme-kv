@@ -86,6 +86,32 @@ MNEME_KV_API void mneme_kv_destroy(mneme_kv_handle_t* h);
 /* Reset sequence state to length 0 (reuses allocated RAM & NVMe slab without reallocating) */
 MNEME_KV_API void mneme_kv_reset(mneme_kv_handle_t* h);
 
+/* Truncate all layers back to `new_seq_len` tokens (for multi-turn prefix reuse & speculative rollback). Returns 0 on success. */
+MNEME_KV_API int mneme_kv_truncate(mneme_kv_handle_t* h, int32_t new_seq_len);
+
+/*
+ * Combined causal append + GQA attention step for `n_tokens` starting at `pos0` (prefill or decode).
+ * Automatically truncates `layer` back to `pos0` if `seq_len[layer] > pos0`.
+ * Attends 100% densely while `pos0 + n_tokens <= dense_threshold` (e.g. 2048), else sparse Quest top-B.
+ *   q_rot_fp32: [n_tokens][num_q_heads * head_dim]
+ *   k_rot_fp32: [n_tokens][num_kv_heads * head_dim]
+ *   v_fp32:     [n_tokens][num_kv_heads * head_dim]
+ *   out_fp32:   [n_tokens][num_q_heads * head_dim]
+ *   kq_scale:   attention logit scale (<= 0 uses 1/sqrt(head_dim))
+ */
+MNEME_KV_API int mneme_kv_step_batch_fp32(
+    mneme_kv_handle_t* h,
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold
+);
+
 /*
  * Append 1 token's post-RoPE K and V to layer L.
  * k_fp16 / v_fp16: [num_kv_heads * head_dim] IEEE-754 binary16 (uint16_t).

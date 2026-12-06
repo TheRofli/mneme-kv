@@ -9,6 +9,7 @@
     #define NOMINMAX
   #endif
   #include <windows.h>
+  #include <winioctl.h>
   #include <malloc.h>
 #else
   #include <fcntl.h>
@@ -51,16 +52,44 @@ bool NvmeAsyncStore::open(const std::string& path, uint64_t total_chunks, size_t
     uint64_t total_bytes = total_chunks_ * static_cast<uint64_t>(chunk_disk_bytes_);
 
 #ifdef _WIN32
-    HANDLE h = CreateFileA(
-        path_.c_str(),
-        GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr,
-        CREATE_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED,
-        nullptr
-    );
+    // UTF-8 -> UTF-16 so Cyrillic / Unicode Windows paths work reliably
+    std::wstring wpath;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path_.c_str(), -1, nullptr, 0);
+    if (wlen > 0) {
+        wpath.resize(static_cast<size_t>(wlen - 1));
+        MultiByteToWideChar(CP_UTF8, 0, path_.c_str(), -1, wpath.data(), wlen);
+    }
+    HANDLE h = !wpath.empty()
+        ? CreateFileW(
+            wpath.c_str(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED,
+            nullptr)
+        : CreateFileA(
+            path_.c_str(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED,
+            nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
+
+    // Mark sparse on NTFS using a valid OVERLAPPED (mandatory on FILE_FLAG_OVERLAPPED handles!)
+    {
+        OVERLAPPED ov_sp{};
+        HANDLE ev_sp = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+        ov_sp.hEvent = ev_sp;
+        DWORD bytes_ret = 0;
+        BOOL sp_ok = DeviceIoControl(h, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &bytes_ret, &ov_sp);
+        if (!sp_ok && GetLastError() == ERROR_IO_PENDING) {
+            GetOverlappedResult(h, &ov_sp, &bytes_ret, TRUE);
+        }
+        if (ev_sp) CloseHandle(ev_sp);
+    }
 
     // Pre-size slab file cleanly (sparse-safe fast extend on NTFS)
     LARGE_INTEGER li{};

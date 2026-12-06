@@ -18,9 +18,23 @@ public:
     bool is_valid() const { return valid_; }
     const EngineConfig& config() const { return cfg_; }
     void reset();
+    int truncate(int32_t new_seq_len);
+    int truncate_layer(int32_t layer, int32_t new_seq_len);
 
     int append_token_fp16(int32_t layer, const uint16_t* k_fp16, const uint16_t* v_fp16);
     int append_token_fp32(int32_t layer, const float* k_fp32, const float* v_fp32);
+
+    int step_batch_fp32(
+        int32_t layer,
+        int32_t pos0,
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        const float* k_rot_fp32,
+        const float* v_fp32,
+        float* out_fp32,
+        float kq_scale,
+        int32_t dense_threshold
+    );
 
     int prefetch_next_mid(
         int32_t current_layer,
@@ -90,6 +104,8 @@ private:
     std::vector<float> scratch_q_;
     std::vector<uint16_t> scratch_k16_;
     std::vector<uint16_t> scratch_v16_;
+    std::vector<uint16_t> batch_k16_;
+    std::vector<uint16_t> batch_v16_;
 
     // Pending async prefetch state (double-buffered between Layer L and Layer L+1)
     int32_t inflight_layer_ = -1;

@@ -299,6 +299,158 @@ static void test_c_abi() {
     std::cout << "[PASS] Test 6 (Pure C99 ABI): all entrypoints passed.\n";
 }
 
+// Test 7: step_batch_fp32 exact causal FP64 parity (chunked prefill + decode across hybrid NVMe)
+static void test_step_batch_causal_parity() {
+    std::mt19937 rng(777);
+    std::normal_distribution<float> nd(0.0f, 0.35f);
+
+    const int32_t T = 180;
+    const int32_t n_qh = 8, n_kv = 2, d = 64;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+
+    std::vector<float> Q(T * n_qh * d), K(T * n_kv * d), V(T * n_kv * d);
+    for (float& x : Q) x = nd(rng);
+    for (float& x : K) x = nd(rng);
+    for (float& x : V) x = nd(rng);
+
+    std::string slab = "test_mneme_kv_batch_slab.bin";
+    mneme_kv_config_t cfg;
+    mneme_kv_default_config(&cfg);
+    cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv;
+    cfg.head_dim = d; cfg.page_tokens = 16; cfg.max_seq_len = 256;
+    cfg.head_group_size = 2; cfg.ram_fraction = 0.25f; cfg.sink_pages = 1; cfg.recent_pages = 1;
+    cfg.num_threads = 2; cfg.nvme_slab_path = slab.c_str();
+
+    {
+        mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+        CHECK(h != nullptr, "batch nvme create failed");
+
+        std::vector<float> out_all(T * n_qh * d, 0.0f);
+        // Feed uneven chunks (prefill 37, prefill 64, prefill 55, then 24 single-token decodes)
+        int32_t chunks[] = {37, 64, 55};
+        int32_t pos = 0;
+        for (int32_t c : chunks) {
+            CHECK(mneme_kv_step_batch_fp32(
+                h, 0, pos, c,
+                Q.data() + pos * n_qh * d,
+                K.data() + pos * n_kv * d,
+                V.data() + pos * n_kv * d,
+                out_all.data() + pos * n_qh * d,
+                kq_scale, 512) == 0, "step_batch prefill chunk");
+            pos += c;
+        }
+        while (pos < T) {
+            CHECK(mneme_kv_step_batch_fp32(
+                h, 0, pos, 1,
+                Q.data() + pos * n_qh * d,
+                K.data() + pos * n_kv * d,
+                V.data() + pos * n_kv * d,
+                out_all.data() + pos * n_qh * d,
+                kq_scale, 512) == 0, "step_batch decode tok");
+            pos += 1;
+        }
+        CHECK(mneme_kv_seq_len(h, 0) == T, "batch final seq_len mismatch");
+
+        // Exact FP64 causal attention reference (using fp16-quantized K/V to isolate math error)
+        double max_err = 0.0;
+        const int32_t gqa = n_qh / n_kv;
+        for (int32_t t = 0; t < T; ++t) {
+            for (int32_t qh = 0; qh < n_qh; ++qh) {
+                int32_t kh = qh / gqa;
+                std::vector<double> scores(t + 1);
+                double mx = -1e30;
+                for (int32_t s = 0; s <= t; ++s) {
+                    double dot = 0.0;
+                    for (int32_t i = 0; i < d; ++i) {
+                        double qv = Q[(t * n_qh + qh) * d + i];
+                        double kv = fp16_to_fp32_scalar(fp32_to_fp16_scalar(K[(s * n_kv + kh) * d + i]));
+                        dot += qv * kv;
+                    }
+                    scores[s] = dot * kq_scale;
+                    mx = std::max(mx, scores[s]);
+                }
+                double sum = 0.0;
+                for (int32_t s = 0; s <= t; ++s) { scores[s] = std::exp(scores[s] - mx); sum += scores[s]; }
+                for (int32_t i = 0; i < d; ++i) {
+                    double ref = 0.0;
+                    for (int32_t s = 0; s <= t; ++s) {
+                        double vv = fp16_to_fp32_scalar(fp32_to_fp16_scalar(V[(s * n_kv + kh) * d + i]));
+                        ref += (scores[s] / sum) * vv;
+                    }
+                    double got = out_all[(t * n_qh + qh) * d + i];
+                    max_err = std::max(max_err, std::fabs(ref - got));
+                }
+            }
+        }
+        mneme_kv_destroy(h);
+        std::cout << "[PASS] Test 7 (step_batch_fp32 Causal Prefill+Decode Hybrid NVMe): max_fp64_err=" << max_err << "\n";
+        CHECK(max_err < 1e-5, "step_batch_fp32 causal error too high!");
+    }
+#ifdef _WIN32
+    DeleteFileA(slab.c_str());
+#else
+    std::remove(slab.c_str());
+#endif
+}
+
+// Test 8: mneme_kv_truncate mid-page rollback from NVMe-evicted page -> exact parity vs clean run
+static void test_truncate_nvme_parity() {
+    std::mt19937 rng(888);
+    std::normal_distribution<float> nd(0.0f, 0.4f);
+
+    const int32_t T_init = 192, T_trunc = 75, T_cont = 40;
+    const int32_t n_qh = 8, n_kv = 2, d = 64;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+
+    std::vector<float> Q1(T_init * n_qh * d), K1(T_init * n_kv * d), V1(T_init * n_kv * d);
+    std::vector<float> Q2(T_cont * n_qh * d), K2(T_cont * n_kv * d), V2(T_cont * n_kv * d);
+    for (float& x : Q1) x = nd(rng); for (float& x : K1) x = nd(rng); for (float& x : V1) x = nd(rng);
+    for (float& x : Q2) x = nd(rng); for (float& x : K2) x = nd(rng); for (float& x : V2) x = nd(rng);
+
+    std::string slab = "test_mneme_kv_trunc_slab.bin";
+    mneme_kv_config_t cfg_nvme, cfg_ref;
+    mneme_kv_default_config(&cfg_nvme);
+    cfg_nvme.num_layers = 1; cfg_nvme.num_q_heads = n_qh; cfg_nvme.num_kv_heads = n_kv;
+    cfg_nvme.head_dim = d; cfg_nvme.page_tokens = 16; cfg_nvme.max_seq_len = 256;
+    cfg_nvme.head_group_size = 2; cfg_nvme.ram_fraction = 0.25f; cfg_nvme.sink_pages = 1; cfg_nvme.recent_pages = 1;
+    cfg_nvme.num_threads = 2; cfg_nvme.nvme_slab_path = slab.c_str();
+
+    cfg_ref = cfg_nvme;
+    cfg_ref.ram_fraction = 1.0f;
+    cfg_ref.nvme_slab_path = nullptr;
+
+    {
+        mneme_kv_handle_t* h_nvme = mneme_kv_create(&cfg_nvme);
+        mneme_kv_handle_t* h_ref  = mneme_kv_create(&cfg_ref);
+        CHECK(h_nvme && h_ref, "truncate handles create");
+
+        std::vector<float> dummy(T_init * n_qh * d);
+        CHECK(mneme_kv_step_batch_fp32(h_nvme, 0, 0, T_init, Q1.data(), K1.data(), V1.data(), dummy.data(), kq_scale, 512) == 0, "nvme fill");
+        CHECK(mneme_kv_truncate(h_nvme, T_trunc) == 0, "nvme truncate to mid-page 75");
+        CHECK(mneme_kv_seq_len(h_nvme, 0) == T_trunc, "nvme seq_len after truncate");
+
+        CHECK(mneme_kv_step_batch_fp32(h_ref, 0, 0, T_trunc, Q1.data(), K1.data(), V1.data(), dummy.data(), kq_scale, 512) == 0, "ref fill");
+
+        std::vector<float> out_nvme(T_cont * n_qh * d), out_ref(T_cont * n_qh * d);
+        CHECK(mneme_kv_step_batch_fp32(h_nvme, 0, T_trunc, T_cont, Q2.data(), K2.data(), V2.data(), out_nvme.data(), kq_scale, 512) == 0, "nvme cont");
+        CHECK(mneme_kv_step_batch_fp32(h_ref,  0, T_trunc, T_cont, Q2.data(), K2.data(), V2.data(), out_ref.data(),  kq_scale, 512) == 0, "ref cont");
+
+        double max_diff = 0.0;
+        for (size_t i = 0; i < out_nvme.size(); ++i) {
+            max_diff = std::max<double>(max_diff, std::fabs(out_nvme[i] - out_ref[i]));
+        }
+        mneme_kv_destroy(h_nvme);
+        mneme_kv_destroy(h_ref);
+        std::cout << "[PASS] Test 8 (Truncate Mid-Page NVMe Rollback Parity): max_diff=" << max_diff << "\n";
+        CHECK(max_diff < 1e-6, "Truncate rollback diverged from clean reference!");
+    }
+#ifdef _WIN32
+    DeleteFileA(slab.c_str());
+#else
+    std::remove(slab.c_str());
+#endif
+}
+
 int main() {
     test_quant_matvec_parity();
     test_quest_upper_bound_invariant();
@@ -306,6 +458,8 @@ int main() {
     test_adaptive_page_cache();
     test_real_nvme_roundtrip_parity();
     test_c_abi();
-    std::cout << "\nALL 6 MNEME-KV TESTS PASSED 100%!\n";
+    test_step_batch_causal_parity();
+    test_truncate_nvme_parity();
+    std::cout << "\nALL 8 MNEME-KV TESTS PASSED 100%!\n";
     return 0;
 }

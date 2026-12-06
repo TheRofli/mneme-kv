@@ -33,6 +33,15 @@ public:
         reset();
     }
 
+    // Protect all pages belonging to an active batch so Phase-2 misses can never evict Phase-1 hits or earlier misses!
+    void set_batch_protected(const std::vector<int32_t>& pages) {
+        protected_.clear();
+        for (int32_t p : pages) protected_.insert(p);
+    }
+    void clear_batch_protected() {
+        protected_.clear();
+    }
+
     void reset() {
         free_slots_.clear();
         free_slots_.reserve(total_slots_);
@@ -46,6 +55,7 @@ public:
         ghost_set_.clear();
         in_small_.clear();
         in_main_.clear();
+        protected_.clear();
         recompute_s3_caps();
     }
 
@@ -146,6 +156,21 @@ public:
         pinned_map_.erase(it);
         recompute_s3_caps();
         insert_existing_slot_into_dynamic(page_id, slot);
+    }
+
+    // Remove a page from pinned or dynamic cache and return its RAM slot to free_slots_ (used by truncate/rollback)
+    void remove_page(int32_t page_id) {
+        if (auto it = pinned_map_.find(page_id); it != pinned_map_.end()) {
+            free_slots_.push_back(it->second);
+            pinned_map_.erase(it);
+            recompute_s3_caps();
+            return;
+        }
+        int32_t sl = remove_from_dynamic(page_id);
+        if (sl >= 0) {
+            free_slots_.push_back(sl);
+        }
+        ghost_set_.erase(page_id);
     }
 
     // Access a page (for attend / prefetch insertion).
@@ -267,6 +292,14 @@ private:
     std::pair<int32_t, int32_t> evict_one_dynamic() {
         if (policy_ == Policy::LRU) {
             if (lru_list_.empty()) return {-1, 0};
+            for (auto rit = lru_list_.rbegin(); rit != lru_list_.rend(); ++rit) {
+                if (protected_.count(rit->first) == 0) {
+                    auto victim = *rit;
+                    lru_list_.erase(std::next(rit).base());
+                    lru_map_.erase(victim.first);
+                    return victim;
+                }
+            }
             auto back = lru_list_.back();
             lru_list_.pop_back();
             lru_map_.erase(back.first);
@@ -274,11 +307,18 @@ private:
         } else {
             // Prefer evicting from small if over small_cap or main is empty
             if (static_cast<int32_t>(in_small_.size()) >= std::max(1, small_cap_) || in_main_.empty()) {
-                while (!small_q_.empty()) {
+                size_t scanned = 0;
+                size_t limit = small_q_.size();
+                while (!small_q_.empty() && scanned < limit) {
+                    ++scanned;
                     int32_t k = small_q_.front();
                     small_q_.pop_front();
                     auto it = in_small_.find(k);
                     if (it == in_small_.end()) continue; // lazily removed when pinned
+                    if (protected_.count(k)) {
+                        small_q_.push_back(k);
+                        continue;
+                    }
                     S3Entry ent = it->second;
                     in_small_.erase(it);
                     if (ent.freq > 0 && main_cap_ > 0) {
@@ -310,11 +350,19 @@ private:
     }
 
     std::pair<int32_t, int32_t> evict_from_main() {
-        while (!main_q_.empty()) {
+        // First pass: respect freq & batch protection
+        size_t max_steps = main_q_.size() * 4 + 4;
+        size_t steps = 0;
+        while (!main_q_.empty() && steps < max_steps) {
+            ++steps;
             int32_t k = main_q_.front();
             main_q_.pop_front();
             auto it = in_main_.find(k);
             if (it == in_main_.end()) continue;
+            if (protected_.count(k)) {
+                main_q_.push_back(k);
+                continue;
+            }
             if (it->second.freq > 0) {
                 it->second.freq -= 1;
                 main_q_.push_back(k);
@@ -324,7 +372,31 @@ private:
                 return {k, sl};
             }
         }
-        // Fallback if main was empty and small still had items
+        // Second pass: evict any unprotected entry from small_q_
+        size_t sm_steps = small_q_.size();
+        while (!small_q_.empty() && sm_steps-- > 0) {
+            int32_t k = small_q_.front();
+            small_q_.pop_front();
+            auto it = in_small_.find(k);
+            if (it == in_small_.end()) continue;
+            if (protected_.count(k)) {
+                small_q_.push_back(k);
+                continue;
+            }
+            int32_t sl = it->second.slot;
+            in_small_.erase(it);
+            return {k, sl};
+        }
+        // Final fallback (only if every single dynamic slot was somehow protected)
+        while (!main_q_.empty()) {
+            int32_t k = main_q_.front();
+            main_q_.pop_front();
+            auto it = in_main_.find(k);
+            if (it == in_main_.end()) continue;
+            int32_t sl = it->second.slot;
+            in_main_.erase(it);
+            return {k, sl};
+        }
         while (!small_q_.empty()) {
             int32_t k = small_q_.front();
             small_q_.pop_front();
@@ -350,6 +422,7 @@ private:
     int32_t small_cap_ = 1, main_cap_ = 0, ghost_cap_ = 1;
     std::deque<int32_t> small_q_, main_q_, ghost_q_;
     std::unordered_set<int32_t> ghost_set_;
+    std::unordered_set<int32_t> protected_;
     std::unordered_map<int32_t, S3Entry> in_small_, in_main_;
 };
 

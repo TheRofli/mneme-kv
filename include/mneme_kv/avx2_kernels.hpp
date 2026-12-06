@@ -1,8 +1,10 @@
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <thread>
 #include <vector>
 #include "mneme_kv/types.hpp"
@@ -27,6 +29,8 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<uint64_t> gen_{0};
     std::atomic<int32_t> done_cnt_{0};
+    std::mutex wake_mtx_;
+    std::condition_variable wake_cv_;
     int32_t cur_total_ = 0;
     const std::function<void(int32_t, int32_t)>* cur_fn_ = nullptr;
 };
@@ -86,6 +90,25 @@ void sparse_gqa_attend_q_head_avx2(
     const PageSpan* pages,
     int32_t num_pages,
     float* out_ptr_fp32         // [head_dim]
+);
+
+// Extended online-softmax GQA kernel with custom kq_scale + optional contiguous intra-batch causal slice.
+// batch_k16 / batch_v16 layout: [intra_tokens][num_kv_heads][head_dim] uint16_t (fp16)
+void sparse_gqa_attend_q_head_avx2_ex(
+    const float* q_ptr_fp32,
+    int32_t local_kv_idx,
+    int32_t head_group_size,
+    int32_t page_tokens,
+    int32_t head_dim,
+    float kq_scale,
+    const PageSpan* pages,
+    int32_t num_pages,
+    const uint16_t* batch_k16,
+    const uint16_t* batch_v16,
+    int32_t num_kv_heads,
+    int32_t kv_head_idx,
+    int32_t intra_tokens,
+    float* out_ptr_fp32
 );
 
 } // namespace mneme_kv

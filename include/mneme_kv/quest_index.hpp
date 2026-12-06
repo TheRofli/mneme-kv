@@ -26,6 +26,15 @@ public:
         for (auto& v : page_initialized_) std::fill(v.begin(), v.end(), uint8_t{0});
     }
 
+    void invalidate_from(int32_t layer, int32_t first_page_id) {
+        if (layer < 0 || layer >= cfg_.num_layers) return;
+        auto& v = page_initialized_[layer];
+        int32_t start = std::max(0, first_page_id);
+        if (start < static_cast<int32_t>(v.size())) {
+            std::fill(v.begin() + start, v.end(), uint8_t{0});
+        }
+    }
+
     // Update bounding box for all KV heads of `layer` when appending token `pos` (page = pos / page_tokens)
     void update_token_fp16(int32_t layer, int32_t page_id, bool is_first_in_page, const uint16_t* k_fp16) {
         const int32_t n_kv = cfg_.num_kv_heads;

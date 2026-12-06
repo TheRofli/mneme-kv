@@ -8,7 +8,7 @@
 namespace mneme_kv {
 
 // ---------------------------------------------------------------------------
-// SpinThreadPool (low-latency persistent spin barrier)
+// SpinThreadPool (hybrid low-latency spin -> zero-CPU sleep barrier)
 // ---------------------------------------------------------------------------
 SpinThreadPool::SpinThreadPool(int32_t num_threads) {
     if (num_threads <= 0) {
@@ -22,12 +22,22 @@ SpinThreadPool::SpinThreadPool(int32_t num_threads) {
         workers_.emplace_back([this, t] {
             uint64_t my_gen = 0;
             while (true) {
+                int spins = 0;
                 while (gen_.load(std::memory_order_acquire) == my_gen) {
                     if (stop_.load(std::memory_order_relaxed)) return;
-                    _mm_pause();
+                    if (++spins < 2000) {
+                        _mm_pause();
+                    } else {
+                        std::unique_lock<std::mutex> lk(wake_mtx_);
+                        wake_cv_.wait(lk, [&] {
+                            return stop_.load(std::memory_order_acquire) ||
+                                   gen_.load(std::memory_order_acquire) != my_gen;
+                        });
+                        break;
+                    }
                 }
                 my_gen = gen_.load(std::memory_order_acquire);
-                if (stop_.load(std::memory_order_relaxed)) return;
+                if (stop_.load(std::memory_order_acquire)) return;
                 int32_t s = (cur_total_ * t) / n_threads_;
                 int32_t e = (cur_total_ * (t + 1)) / n_threads_;
                 if (s < e) (*cur_fn_)(s, e);
@@ -38,8 +48,12 @@ SpinThreadPool::SpinThreadPool(int32_t num_threads) {
 }
 
 SpinThreadPool::~SpinThreadPool() {
-    stop_.store(true, std::memory_order_release);
-    gen_.fetch_add(1, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(wake_mtx_);
+        stop_.store(true, std::memory_order_release);
+        gen_.fetch_add(1, std::memory_order_release);
+    }
+    wake_cv_.notify_all();
     for (auto& w : workers_) {
         if (w.joinable()) w.join();
     }
@@ -53,7 +67,11 @@ void SpinThreadPool::parallel_for(int32_t total_items, const std::function<void(
     cur_total_ = total_items;
     cur_fn_ = &fn;
     done_cnt_.store(0, std::memory_order_relaxed);
-    gen_.fetch_add(1, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(wake_mtx_);
+        gen_.fetch_add(1, std::memory_order_release);
+    }
+    wake_cv_.notify_all();
     int32_t e0 = total_items / n_threads_;
     if (e0 > 0) fn(0, e0);
     while (done_cnt_.load(std::memory_order_acquire) < n_threads_ - 1) {
@@ -355,17 +373,23 @@ static inline void avx2_axpy_fp16(float* o, const uint16_t* v16, float w, int32_
     for (; i < d; ++i) o[i] += fp16_to_fp32_scalar(v16[i]) * w;
 }
 
-void sparse_gqa_attend_q_head_avx2(
+void sparse_gqa_attend_q_head_avx2_ex(
     const float* q_ptr,
     int32_t local_kv_idx,
     int32_t head_group_size,
     int32_t page_tokens,
     int32_t head_dim,
+    float kq_scale,
     const PageSpan* pages,
     int32_t num_pages,
+    const uint16_t* batch_k16,
+    const uint16_t* batch_v16,
+    int32_t num_kv_heads,
+    int32_t kv_head_idx,
+    int32_t intra_tokens,
     float* o_ptr
 ) {
-    const float inv_sqrt_d = 1.0f / std::sqrt(static_cast<float>(head_dim));
+    const float scale_f = (kq_scale > 0.0f) ? kq_scale : (1.0f / std::sqrt(static_cast<float>(head_dim)));
     const size_t kv_plane_elems = static_cast<size_t>(head_group_size) * page_tokens * head_dim;
     const size_t head_stride    = static_cast<size_t>(page_tokens) * head_dim;
 
@@ -379,7 +403,7 @@ void sparse_gqa_attend_q_head_avx2(
         const int32_t ntok = pages[pi].valid_tokens;
 
         for (int32_t t = 0; t < ntok; ++t) {
-            float score = avx2_dot_fp32_fp16(q_ptr, k_head + static_cast<size_t>(t) * head_dim, head_dim) * inv_sqrt_d;
+            float score = avx2_dot_fp32_fp16(q_ptr, k_head + static_cast<size_t>(t) * head_dim, head_dim) * scale_f;
             if (score > m) {
                 float scale = (l > 0.0f) ? std::exp(m - score) : 0.0f;
                 m = score;
@@ -393,6 +417,26 @@ void sparse_gqa_attend_q_head_avx2(
         }
     }
 
+    if (batch_k16 && batch_v16 && intra_tokens > 0) {
+        const size_t tok_stride = static_cast<size_t>(num_kv_heads) * head_dim;
+        const size_t head_off   = static_cast<size_t>(kv_head_idx) * head_dim;
+        for (int32_t t = 0; t < intra_tokens; ++t) {
+            const uint16_t* kp = batch_k16 + static_cast<size_t>(t) * tok_stride + head_off;
+            const uint16_t* vp = batch_v16 + static_cast<size_t>(t) * tok_stride + head_off;
+            float score = avx2_dot_fp32_fp16(q_ptr, kp, head_dim) * scale_f;
+            if (score > m) {
+                float scale = (l > 0.0f) ? std::exp(m - score) : 0.0f;
+                m = score;
+                l = l * scale + 1.0f;
+                avx2_scale_and_axpy_fp16(o_ptr, scale, vp, 1.0f, head_dim);
+            } else {
+                float w = std::exp(score - m);
+                l += w;
+                avx2_axpy_fp16(o_ptr, vp, w, head_dim);
+            }
+        }
+    }
+
     if (l > 0.0f) {
         float inv_l = 1.0f / l;
         __m256 vi = _mm256_set1_ps(inv_l);
@@ -402,6 +446,22 @@ void sparse_gqa_attend_q_head_avx2(
         }
         for (; i < head_dim; ++i) o_ptr[i] *= inv_l;
     }
+}
+
+void sparse_gqa_attend_q_head_avx2(
+    const float* q_ptr,
+    int32_t local_kv_idx,
+    int32_t head_group_size,
+    int32_t page_tokens,
+    int32_t head_dim,
+    const PageSpan* pages,
+    int32_t num_pages,
+    float* o_ptr
+) {
+    sparse_gqa_attend_q_head_avx2_ex(
+        q_ptr, local_kv_idx, head_group_size, page_tokens, head_dim,
+        0.0f, pages, num_pages, nullptr, nullptr, 0, 0, 0, o_ptr
+    );
 }
 
 } // namespace mneme_kv

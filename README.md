@@ -54,7 +54,7 @@ Measured on **AMD Ryzen 7 5800XT** (8C/16T AVX2) + **Samsung SSD 970 EVO Plus 1T
 | **Pure-RAM Sparse GQA** *(28L Qwen2.5-7B)* | `64K` | `572.0 ms/tok` | **`68.7 ms/tok`** | **`8.32×` faster** (`14.5 tok/s` attn ceiling) |
 | **Hybrid `20% RAM / 80% NVMe`** *(7B, `3 ms/L`)* | `128K` | `11.90 tok/s` *(Pure RAM)* | **`11.21 tok/s`** | **`94.2%` of RAM speed** (`+47.6%` vs sync Quest) |
 | **Hybrid `20% RAM / 80% NVMe`** *(MoE, `8 ms/L`)* | `128K` | `4.46 tok/s` *(Pure RAM)* | **`4.35 tok/s`** | **`97.4%` of RAM speed** (`~30–35 GB` RAM saved) |
-| **Precision & Integrity** *(`6/6` tests PASS)* | — | FP64 / Pure-RAM | **`5.84e-8` / `0.0`** | Bit-exact Windows Direct I/O `25/75` roundtrip |
+| **Precision & Integrity** *(`8/8` tests PASS)* | — | FP64 / Pure-RAM | **`5.84e-8` / `0.0`** | Bit-exact Direct I/O `25/75` roundtrip, batch causal, & truncate |
 
 ---
 
@@ -101,6 +101,10 @@ mneme_kv_prefetch_next_mid(kv, layer, h_mid_fp32, pos, rms_w_next, 1e-6f,
 // 3. Layer L+1: 8-core AVX2 sparse GQA attention (NVMe wait ≈ 0 ms)
 mneme_kv_attend_layer(kv, layer + 1, q_rot_fp32, out_fp32, 0);
 
+// Or for llama.cpp / chat servers: combined causal prefill/decode + prefix rollback
+mneme_kv_step_batch_fp32(kv, layer, pos0, n_tokens, q, k, v, out, kq_scale, 2048);
+mneme_kv_truncate(kv, prefix_len);
+
 mneme_kv_destroy(kv);
 ```
 
@@ -130,7 +134,7 @@ mneme-kv/
 ├── src/                             # Core kernels, async NVMe store, engine, and C API
 ├── python/mneme_kv.py               # Zero-dependency ctypes binding
 ├── examples/quickstart.py           # Ready-to-run Pure-RAM + Hybrid 20/80 demo
-├── tests/test_mneme_kv.cpp          # 6 tests: Q4/Q8, Quest, FP64 parity, LRU/S3-FIFO, NVMe 0-diff, C ABI
+├── tests/test_mneme_kv.cpp          # 8 tests: Q4/Q8, Quest, FP64 parity, LRU/S3-FIFO, NVMe 0-diff, C ABI, batch causal, truncate
 ├── bench/bench_mneme_kv.cpp         # Live compiled benchmark suite
 └── docs/BENCHMARKS.md               # Complete cross-architecture benchmark tables
 ```
