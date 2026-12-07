@@ -78,6 +78,9 @@ typedef struct mneme_kv_config {
     /* ---- v2.1 extensions (score-adaptive layer budget / Turbo KV) ---- */
     float   adaptive_top_p;             /* 0.0 = fixed budget B; (0.5..0.999) = stop adding mid pages once Quest mass >= top_p */
     float   min_budget_frac;            /* minimum page fraction floor when adaptive_top_p > 0 (default 0.04f) */
+
+    /* ---- v3.0 extensions (LServe-style temporal Quest page reuse across decode steps) ---- */
+    int32_t step_reuse_interval;        /* 1 = re-score Quest every decode step (default); 2..8 = reuse selected pages for R steps (always fresh after prefill/truncate/page-close) */
 } mneme_kv_config_t;
 
 typedef struct mneme_kv_stats {
@@ -147,6 +150,43 @@ MNEME_KV_API int mneme_kv_step_batch_qsa_fp32(
     int32_t dense_threshold,
     const int32_t* sel_cells,
     int32_t n_sel_per_tok
+);
+
+/*
+ * v3.0 Zero-Oversubscription External-Threadpool Entry Points:
+ * Called cooperatively by ALL `nth` threads of the host runtime (e.g. ggml `ith = 0..nth-1`),
+ * eliminating secondary thread pools and ggml_barrier spin-fighting completely.
+ */
+MNEME_KV_API int mneme_kv_step_batch_mt_fp32(
+    mneme_kv_handle_t* h,
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    int32_t ith,
+    int32_t nth
+);
+
+MNEME_KV_API int mneme_kv_step_batch_qsa_mt_fp32(
+    mneme_kv_handle_t* h,
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    const int32_t* sel_cells,
+    int32_t n_sel_per_tok,
+    int32_t ith,
+    int32_t nth
 );
 
 /* Append 1 token's post-RoPE K and V to layer L. */

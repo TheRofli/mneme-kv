@@ -1,10 +1,42 @@
 #include "mneme_kv/kv_engine.hpp"
+#include <immintrin.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <numeric>
+#include <thread>
+#ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+#endif
 
 namespace mneme_kv {
+
+void TeamBarrier::wait(int32_t nth) {
+    if (nth <= 1) return;
+    int32_t p = phase.load(std::memory_order_relaxed);
+    if (arrived.fetch_add(1, std::memory_order_acq_rel) == nth - 1) {
+        arrived.store(0, std::memory_order_relaxed);
+        phase.store(p + 1, std::memory_order_release);
+    } else {
+        int spins = 0;
+        while (phase.load(std::memory_order_acquire) == p) {
+            if (++spins < 4096) {
+                _mm_pause();
+            } else {
+#ifdef _WIN32
+                SwitchToThread();
+#else
+                std::this_thread::yield();
+#endif
+                spins = 2048;
+            }
+        }
+    }
+}
 
 MnemeKVEngine::MnemeKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
     if (cfg_.num_layers <= 0 || cfg_.num_q_heads <= 0 || cfg_.num_kv_heads <= 0 ||
@@ -51,6 +83,8 @@ MnemeKVEngine::MnemeKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
     tail_pages_.resize(cfg_.num_layers);
     seq_len_.assign(cfg_.num_layers, 0);
     last_selected_pages_.assign(cfg_.num_layers, std::vector<std::vector<int32_t>>(n_grp));
+    reuse_countdown_.assign(cfg_.num_layers, 0);
+    last_quest_prior_complete_.assign(cfg_.num_layers, -1);
 
     for (int32_t L = 0; L < cfg_.num_layers; ++L) {
         pools_[L].resize(n_grp);
@@ -115,6 +149,8 @@ void MnemeKVEngine::reset() {
     drain_inflight_reads();
     quest_.reset();
     std::fill(seq_len_.begin(), seq_len_.end(), 0);
+    std::fill(reuse_countdown_.begin(), reuse_countdown_.end(), 0);
+    std::fill(last_quest_prior_complete_.begin(), last_quest_prior_complete_.end(), -1);
     for (int32_t L = 0; L < cfg_.num_layers; ++L) {
         for (int32_t g = 0; g < cfg_.num_head_groups(); ++g) {
             pools_[L][g].cache.reset();
@@ -163,6 +199,8 @@ int MnemeKVEngine::truncate_layer(int32_t layer, int32_t new_seq_len) {
     for (int32_t g = 0; g < n_grp; ++g) {
         last_selected_pages_[layer][g].clear();
     }
+    reuse_countdown_[layer] = 0;
+    last_quest_prior_complete_[layer] = -1;
 
     if (new_seq_len == 0) {
         quest_.invalidate_from(layer, 0);
@@ -354,6 +392,7 @@ int MnemeKVEngine::append_token_fp16(int32_t layer, const uint16_t* k_fp16, cons
 
     // 3. If page is complete, commit into RAM cache (pinned in sink/recent), flushing evicted victim once!
     if (tok_in_page + 1 == pt) {
+        quest_.finalize_page_q8(layer, page_id);
         for (int32_t g = 0; g < cfg_.num_head_groups(); ++g) {
             auto& gp = pools_[layer][g];
             int32_t aged_out = page_id - cfg_.recent_pages;
@@ -658,26 +697,20 @@ int MnemeKVEngine::attend_layer(
     }
 
     auto ta0 = std::chrono::steady_clock::now();
-    std::vector<std::vector<PageSpan>> group_spans(n_grp);
-    for (int32_t g = 0; g < n_grp; ++g) {
-        auto& gp = pools_[layer][g];
-        auto& spans = group_spans[g];
-        spans.reserve(sel_slots[g].size() + (tail_toks > 0 ? 1 : 0));
-        for (int32_t sl : sel_slots[g]) {
-            const void* ptr = (sl >= 0) ? static_cast<const void*>(slot_ptr(gp, sl))
-                                        : static_cast<const void*>(dense_temp_bufs[static_cast<size_t>(-2 - sl)]);
-            spans.push_back({ptr, cfg_.page_tokens});
-        }
-        if (tail_toks > 0) {
-            spans.push_back({static_cast<const void*>(tail_pages_[layer][g]), tail_toks});
-        }
-    }
+    std::vector<std::vector<PageSpan>> group_spans;
+    build_peak_first_spans(layer, num_complete, tail_toks, sel_pages, sel_slots, dense_temp_bufs, group_spans);
 
     const int32_t n_kv = cfg_.num_kv_heads;
     const int32_t n_thr = pool_->size();
-    const int32_t q_sub = (n_kv < n_thr && gqa >= 4)
-                              ? std::min<int32_t>(gqa / 2, (n_thr + n_kv - 1) / n_kv)
-                              : 1;
+    int32_t q_sub = 1;
+    if (n_thr > 1 && gqa >= 2) {
+        if ((n_kv % n_thr) != 0) {
+            int32_t g = std::gcd(n_kv, n_thr);
+            q_sub = std::min<int32_t>(gqa, n_thr / g);
+        } else if (n_thr > n_kv) {
+            q_sub = std::min<int32_t>(gqa, n_thr / n_kv);
+        }
+    }
     const int32_t total_jobs = n_kv * q_sub;
     pool_->parallel_for(total_jobs, [&](int32_t j0, int32_t j1) {
         const float* q_ptrs[32];
@@ -742,6 +775,499 @@ int MnemeKVEngine::step_batch_qsa_fp32(
     return step_batch_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok);
 }
 
+int MnemeKVEngine::step_batch_mt_fp32(
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    int32_t ith,
+    int32_t nth
+) {
+    return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, nullptr, 0, ith, nth);
+}
+
+int MnemeKVEngine::step_batch_qsa_mt_fp32(
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    const int32_t* sel_cells,
+    int32_t n_sel_per_tok,
+    int32_t ith,
+    int32_t nth
+) {
+    return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok, ith, nth);
+}
+
+void MnemeKVEngine::build_peak_first_spans(
+    int32_t layer,
+    int32_t prior_complete,
+    int32_t prior_tail,
+    const std::vector<std::vector<int32_t>>& sel_pages,
+    const std::vector<std::vector<int32_t>>& sel_slots,
+    const std::vector<uint8_t*>& dense_temp_bufs,
+    std::vector<std::vector<PageSpan>>& out_spans
+) const {
+    const int32_t n_grp = cfg_.num_head_groups();
+    const int32_t pt    = cfg_.page_tokens;
+    const int32_t sink_end     = std::min(cfg_.sink_pages, prior_complete);
+    const int32_t recent_start = std::max(sink_end, prior_complete - cfg_.recent_pages);
+
+    out_spans.resize(n_grp);
+    for (int32_t g = 0; g < n_grp; ++g) {
+        const auto& gp    = pools_[layer][g];
+        const auto& sp    = sel_pages[g];
+        const auto& slots = sel_slots[g];
+        auto& spans       = out_spans[g];
+        spans.clear();
+        spans.reserve(slots.size() + (prior_tail > 0 ? 1 : 0));
+
+        auto slot_to_ptr = [&](int32_t sl) -> const void* {
+            return (sl >= 0) ? static_cast<const void*>(slot_ptr(gp, sl))
+                             : static_cast<const void*>(dense_temp_bufs[static_cast<size_t>(-2 - sl)]);
+        };
+
+        // Peak-First Order (100% permutation-invariant softmax!):
+        //   1) Partial tail page (most recent tokens!)
+        if (prior_tail > 0) {
+            spans.push_back({static_cast<const void*>(tail_pages_[layer][g]), prior_tail});
+        }
+        //   2) Recent window pages (newest first)
+        for (int32_t i = static_cast<int32_t>(slots.size()) - 1; i >= 0; --i) {
+            if (i < static_cast<int32_t>(sp.size()) && sp[i] >= recent_start) {
+                spans.push_back({slot_to_ptr(slots[i]), pt});
+            }
+        }
+        //   3) Attention sink pages (pos 0..63)
+        for (size_t i = 0; i < slots.size(); ++i) {
+            if (i < sp.size() && sp[i] < sink_end) {
+                spans.push_back({slot_to_ptr(slots[i]), pt});
+            }
+        }
+        //   4) Dynamic middle pages (now scanned with true peak m[q] already established!)
+        for (size_t i = 0; i < slots.size(); ++i) {
+            if (i < sp.size() && sp[i] >= sink_end && sp[i] < recent_start) {
+                spans.push_back({slot_to_ptr(slots[i]), pt});
+            }
+        }
+    }
+}
+
+void MnemeKVEngine::run_attend_worker(
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    float* out_fp32,
+    float kq_scale,
+    const std::vector<std::vector<PageSpan>>& group_spans,
+    int32_t ith,
+    int32_t nth
+) const {
+    const int32_t n_qh  = cfg_.num_q_heads;
+    const int32_t n_kv  = cfg_.num_kv_heads;
+    const int32_t d     = cfg_.head_dim;
+    const int32_t pt    = cfg_.page_tokens;
+    const int32_t hgs   = cfg_.head_group_size;
+    const int32_t gqa   = cfg_.gqa_group_size();
+    const int32_t qmode = cfg_.kv_quant_mode;
+    const size_t q_tok_stride = static_cast<size_t>(n_qh) * d;
+    const int32_t eff_nth = std::max<int32_t>(1, nth);
+
+    const float* q_ptrs[32];
+    float*       o_ptrs[32];
+    int32_t      itoks[32];
+
+    if (n_tokens <= 4) {
+        const int32_t base_jobs = n_tokens * n_kv;
+        int32_t q_sub = 1;
+        if (eff_nth > 1 && gqa >= 2) {
+            if ((base_jobs % eff_nth) != 0) {
+                int32_t g = std::gcd(base_jobs, eff_nth);
+                q_sub = std::min<int32_t>(gqa, eff_nth / g);
+            } else if (eff_nth > base_jobs) {
+                q_sub = std::min<int32_t>(gqa, eff_nth / base_jobs);
+            }
+        }
+        const int32_t total_jobs = base_jobs * q_sub;
+        const int32_t j0 = (total_jobs * ith) / eff_nth;
+        const int32_t j1 = (total_jobs * (ith + 1)) / eff_nth;
+        for (int32_t j = j0; j < j1; ++j) {
+            int32_t sub = j % q_sub;
+            int32_t tk  = j / q_sub;
+            int32_t t   = tk / n_kv;
+            int32_t kh  = tk % n_kv;
+            int32_t q_start = (gqa * sub) / q_sub;
+            int32_t q_end   = (gqa * (sub + 1)) / q_sub;
+            int32_t n_q = q_end - q_start;
+            if (n_q <= 0) continue;
+            int32_t g  = kh / hgs;
+            int32_t lk = kh % hgs;
+            for (int32_t qi = 0; qi < n_q; ++qi) {
+                int32_t qh = kh * gqa + q_start + qi;
+                q_ptrs[qi] = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
+                o_ptrs[qi] = out_fp32   + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
+                itoks[qi]  = t + 1;
+            }
+            sparse_gqa_attend_group_avx2(
+                q_ptrs, o_ptrs, itoks, n_q, qmode,
+                lk, hgs, pt, d, kq_scale,
+                group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
+                batch_k16_.data(), batch_v16_.data(), n_kv, kh
+            );
+        }
+    } else {
+        const int32_t tb = std::max<int32_t>(1, std::min<int32_t>(8, std::min<int32_t>(n_tokens, 32 / std::max<int32_t>(1, gqa))));
+        const int32_t n_tiles = (n_tokens + tb - 1) / tb;
+        const int32_t total_jobs = n_tiles * n_kv;
+        const int32_t j0 = (total_jobs * ith) / eff_nth;
+        const int32_t j1 = (total_jobs * (ith + 1)) / eff_nth;
+        for (int32_t j = j0; j < j1; ++j) {
+            int32_t tile = j / n_kv;
+            int32_t kh   = j % n_kv;
+            int32_t t0   = tile * tb;
+            int32_t t1   = std::min(n_tokens, t0 + tb);
+            int32_t g    = kh / hgs;
+            int32_t lk   = kh % hgs;
+            int32_t n_q  = 0;
+            for (int32_t t = t0; t < t1; ++t) {
+                for (int32_t q_off = 0; q_off < gqa; ++q_off) {
+                    int32_t qh = kh * gqa + q_off;
+                    q_ptrs[n_q] = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
+                    o_ptrs[n_q] = out_fp32   + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
+                    itoks[n_q]  = t + 1;
+                    n_q++;
+                }
+            }
+            sparse_gqa_attend_group_avx2(
+                q_ptrs, o_ptrs, itoks, n_q, qmode,
+                lk, hgs, pt, d, kq_scale,
+                group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
+                batch_k16_.data(), batch_v16_.data(), n_kv, kh
+            );
+        }
+    }
+}
+
+int MnemeKVEngine::step_batch_mt_impl(
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    const int32_t* sel_cells,
+    int32_t n_sel_per_tok,
+    int32_t ith,
+    int32_t nth
+) {
+    if (nth <= 1) {
+        return step_batch_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok);
+    }
+
+    const int32_t n_qh  = cfg_.num_q_heads;
+    const int32_t n_kv  = cfg_.num_kv_heads;
+    const int32_t d     = cfg_.head_dim;
+    const int32_t pt    = cfg_.page_tokens;
+    const int32_t n_grp = cfg_.num_head_groups();
+    const size_t q_tok_stride  = static_cast<size_t>(n_qh) * d;
+    const size_t kv_tok_stride = static_cast<size_t>(n_kv) * d;
+
+    // ---- Phase 0 (ith == 0): Validate, convert batch K/V, prepare parallel Quest ----
+    if (ith == 0) {
+        mt_rc_ = 0;
+        mt_need_quest_ = false;
+        mt_reuse_step_ = false;
+        mt_reuse_inflight_ = false;
+        mt_dense_temp_bufs_.clear();
+
+        if (!valid_ || layer < 0 || layer >= cfg_.num_layers || n_tokens <= 0 || pos0 < 0) {
+            mt_rc_ = -1;
+        } else if (pos0 + n_tokens > cfg_.max_seq_len) {
+            mt_rc_ = -2;
+        } else {
+            if (seq_len_[layer] > pos0) {
+                mt_rc_ = truncate_layer(layer, pos0);
+            }
+            if (mt_rc_ == 0 && seq_len_[layer] != pos0) {
+                mt_rc_ = -3;
+            }
+        }
+
+        if (mt_rc_ == 0) {
+            const size_t total_kv_elems = static_cast<size_t>(n_tokens) * kv_tok_stride;
+            if (batch_k16_.size() < total_kv_elems) batch_k16_.resize(total_kv_elems);
+            if (batch_v16_.size() < total_kv_elems) batch_v16_.resize(total_kv_elems);
+            fp32_to_fp16_vec(k_rot_fp32, batch_k16_.data(), static_cast<int32_t>(total_kv_elems));
+            fp32_to_fp16_vec(v_fp32,     batch_v16_.data(), static_cast<int32_t>(total_kv_elems));
+
+            mt_prior_complete_ = pos0 / pt;
+            mt_prior_tail_     = pos0 % pt;
+            mt_use_dense_      = (dense_threshold > 0 && (pos0 + n_tokens) <= dense_threshold);
+            mt_use_qsa_        = (!mt_use_dense_ && sel_cells != nullptr && n_sel_per_tok > 0);
+            mt_sel_pages_.resize(n_grp);
+            mt_sel_slots_.resize(n_grp);
+            for (int32_t g = 0; g < n_grp; ++g) {
+                mt_sel_pages_[g].clear();
+                mt_sel_slots_[g].clear();
+            }
+
+            if (mt_prior_complete_ > 0) {
+                if (!mt_use_dense_ && !mt_use_qsa_ && n_tokens == 1 && inflight_layer_ == layer && !inflight_is_hint_) {
+                    mt_reuse_inflight_ = true;
+                } else if (!mt_use_dense_ && !mt_use_qsa_) {
+                    update_auto_policy(layer, mt_prior_complete_);
+                    mt_budget_p_ = compute_budget_pages(mt_prior_complete_);
+                    if (mt_prior_complete_ > mt_budget_p_) {
+                        const bool can_reuse =
+                            cfg_.step_reuse_interval > 1 &&
+                            n_tokens <= 4 &&
+                            reuse_countdown_[layer] > 0 &&
+                            last_quest_prior_complete_[layer] == mt_prior_complete_ &&
+                            !last_selected_pages_[layer].empty() &&
+                            !last_selected_pages_[layer][0].empty();
+                        if (can_reuse) {
+                            mt_reuse_step_ = true;
+                            reuse_countdown_[layer] -= 1;
+                        } else {
+                            const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
+                            quest_.prepare_mt(layer, mt_prior_complete_, q_last, nth);
+                            mt_need_quest_ = true;
+                            if (n_tokens <= 4) {
+                                reuse_countdown_[layer] = cfg_.step_reuse_interval - 1;
+                                last_quest_prior_complete_[layer] = mt_prior_complete_;
+                            } else {
+                                reuse_countdown_[layer] = 0;
+                                last_quest_prior_complete_[layer] = -1;
+                            }
+                        }
+                    } else {
+                        reuse_countdown_[layer] = 0;
+                        last_quest_prior_complete_[layer] = -1;
+                    }
+                }
+            }
+        }
+    }
+    mt_barrier_.wait(nth);
+    if (mt_rc_ != 0) return mt_rc_;
+
+    // ---- Phase 1 (ALL nth threads): Parallel Q8 Quest scoring + AVX2 fast_exp softmax ----
+    if (mt_need_quest_) {
+        quest_.score_mt_worker(layer, mt_prior_complete_, ith, nth);
+        mt_barrier_.wait(nth);
+    }
+
+    // ---- Phase 2 (ith == 0): Finalize page selection, cache lookup, NVMe I/O, peak-first spans ----
+    if (ith == 0) {
+        if (mt_prior_complete_ > 0) {
+            if (mt_reuse_inflight_) {
+                drain_inflight_reads();
+                mt_sel_pages_ = inflight_selected_pages_;
+                mt_sel_slots_ = inflight_slot_ids_;
+            } else {
+                drain_inflight_reads();
+                if (mt_use_dense_) {
+                    for (int32_t g = 0; g < n_grp; ++g) {
+                        mt_sel_pages_[g].resize(mt_prior_complete_);
+                        for (int32_t p = 0; p < mt_prior_complete_; ++p) mt_sel_pages_[g][p] = p;
+                    }
+                } else if (mt_use_qsa_) {
+                    update_auto_policy(layer, mt_prior_complete_);
+                    std::vector<int32_t> page_hits(mt_prior_complete_, 0);
+                    const int32_t limit_cell = mt_prior_complete_ * pt;
+                    const int32_t tok_step = (n_tokens > 32) ? std::max<int32_t>(1, n_tokens / 32) : 1;
+                    for (int32_t t = 0; t < n_tokens; t += tok_step) {
+                        const int32_t* row = sel_cells + static_cast<size_t>(t) * n_sel_per_tok;
+                        for (int32_t i = 0; i < n_sel_per_tok; ++i) {
+                            int32_t c = row[i];
+                            if (c >= 0 && c < limit_cell) page_hits[c / pt] += 1;
+                        }
+                    }
+                    if (n_tokens > 1 && ((n_tokens - 1) % tok_step) != 0) {
+                        const int32_t* row = sel_cells + static_cast<size_t>(n_tokens - 1) * n_sel_per_tok;
+                        for (int32_t i = 0; i < n_sel_per_tok; ++i) {
+                            int32_t c = row[i];
+                            if (c >= 0 && c < limit_cell) page_hits[c / pt] += 1;
+                        }
+                    }
+                    std::vector<int32_t> qsa_pages;
+                    qsa_pages.reserve(std::min<int32_t>(mt_prior_complete_, 256));
+                    const int32_t sink_end     = std::min(mt_prior_complete_, cfg_.sink_pages);
+                    const int32_t recent_start = std::max(sink_end, mt_prior_complete_ - cfg_.recent_pages);
+                    for (int32_t p = 0; p < sink_end; ++p) qsa_pages.push_back(p);
+                    for (int32_t p = recent_start; p < mt_prior_complete_; ++p) qsa_pages.push_back(p);
+
+                    std::vector<std::pair<int32_t, int32_t>> scored;
+                    scored.reserve(mt_prior_complete_);
+                    for (int32_t p = sink_end; p < recent_start; ++p) {
+                        if (page_hits[p] > 0) scored.emplace_back(page_hits[p], p);
+                    }
+                    const int32_t max_ram_slots = pools_[layer][0].ram_slots;
+                    const int32_t qsa_target    = std::max<int32_t>(compute_budget_pages(mt_prior_complete_), 64);
+                    const int32_t page_cap      = hybrid_nvme_ ? std::min(max_ram_slots, qsa_target) : qsa_target;
+                    const int32_t dyn_cap       = std::max<int32_t>(0, page_cap - static_cast<int32_t>(qsa_pages.size()));
+                    if (static_cast<int32_t>(scored.size()) > dyn_cap) {
+                        std::partial_sort(
+                            scored.begin(), scored.begin() + dyn_cap, scored.end(),
+                            [](const std::pair<int32_t, int32_t>& a, const std::pair<int32_t, int32_t>& b) {
+                                return (a.first != b.first) ? (a.first > b.first) : (a.second > b.second);
+                            }
+                        );
+                        scored.resize(dyn_cap);
+                    }
+                    for (const auto& kv : scored) qsa_pages.push_back(kv.second);
+                    std::sort(qsa_pages.begin(), qsa_pages.end());
+                    for (int32_t g = 0; g < n_grp; ++g) mt_sel_pages_[g] = qsa_pages;
+                } else if (mt_reuse_step_) {
+                    mt_sel_pages_ = last_selected_pages_[layer];
+                } else if (mt_need_quest_) {
+                    quest_.finalize_select_mt(mt_prior_complete_, mt_budget_p_, mt_sel_pages_);
+                    if (n_tokens >= 16) {
+                        std::vector<std::vector<int32_t>> sel_first;
+                        quest_.select_pages_per_group(layer, mt_prior_complete_, q_rot_fp32, mt_budget_p_, sel_first, nullptr);
+                        for (int32_t g = 0; g < n_grp; ++g) {
+                            int32_t cap = std::min(pools_[layer][g].ram_slots, mt_budget_p_);
+                            std::vector<int32_t> merged;
+                            merged.reserve(mt_sel_pages_[g].size() + sel_first[g].size());
+                            size_t ia = 0, ib = 0;
+                            while (static_cast<int32_t>(merged.size()) < cap && (ia < mt_sel_pages_[g].size() || ib < sel_first[g].size())) {
+                                if (ia < mt_sel_pages_[g].size()) {
+                                    int32_t p = mt_sel_pages_[g][ia++];
+                                    if (std::find(merged.begin(), merged.end(), p) == merged.end()) merged.push_back(p);
+                                }
+                                if (static_cast<int32_t>(merged.size()) < cap && ib < sel_first[g].size()) {
+                                    int32_t p = sel_first[g][ib++];
+                                    if (std::find(merged.begin(), merged.end(), p) == merged.end()) merged.push_back(p);
+                                }
+                            }
+                            std::sort(merged.begin(), merged.end());
+                            mt_sel_pages_[g] = std::move(merged);
+                        }
+                    }
+                } else {
+                    for (int32_t g = 0; g < n_grp; ++g) {
+                        mt_sel_pages_[g].resize(mt_prior_complete_);
+                        for (int32_t p = 0; p < mt_prior_complete_; ++p) mt_sel_pages_[g][p] = p;
+                    }
+                }
+
+                if (n_tokens <= 4 && !mt_use_dense_) {
+                    last_selected_pages_[layer] = mt_sel_pages_;
+                }
+
+                std::vector<NvmeAsyncStore::ReadReq> sync_reqs;
+                for (int32_t g = 0; g < n_grp; ++g) {
+                    auto& gp = pools_[layer][g];
+                    auto& sp = mt_sel_pages_[g];
+                    mt_sel_slots_[g].assign(sp.size(), -1);
+
+                    const bool spill_temp = hybrid_nvme_ && static_cast<int32_t>(sp.size()) > gp.ram_slots;
+                    if ((mt_use_dense_ || mt_use_qsa_) && spill_temp) {
+                        for (size_t i = 0; i < sp.size(); ++i) {
+                            int32_t sl = gp.cache.peek_slot(sp[i]);
+                            if (sl >= 0) {
+                                mt_sel_slots_[g][i] = sl;
+                                stats_.total_page_requests += 1;
+                                stats_.ram_hits += 1;
+                            } else {
+                                uint8_t* tb = static_cast<uint8_t*>(NvmeAsyncStore::aligned_alloc_4k(chunk_disk_bytes_));
+                                int32_t neg_idx = -2 - static_cast<int32_t>(mt_dense_temp_bufs_.size());
+                                mt_dense_temp_bufs_.push_back(tb);
+                                mt_sel_slots_[g][i] = neg_idx;
+                                sync_reqs.push_back({disk_chunk_index(layer, g, sp[i]) * static_cast<uint64_t>(chunk_disk_bytes_), tb});
+                                stats_.total_page_requests += 1;
+                                stats_.sync_ssd_reads += 1;
+                                stats_.total_ssd_reads += 1;
+                                stats_.ssd_bytes_read += chunk_disk_bytes_;
+                            }
+                        }
+                    } else {
+                        if (static_cast<int32_t>(sp.size()) > gp.ram_slots) sp.resize(gp.ram_slots);
+                        mt_sel_slots_[g].assign(sp.size(), -1);
+                        gp.cache.set_batch_protected(sp);
+                        std::vector<int32_t> miss_idx;
+                        for (size_t i = 0; i < sp.size(); ++i) {
+                            stats_.total_page_requests += 1;
+                            if (gp.cache.peek_slot(sp[i]) >= 0) {
+                                mt_sel_slots_[g][i] = gp.cache.access(sp[i]).slot_id;
+                                stats_.ram_hits += 1;
+                            } else {
+                                miss_idx.push_back(static_cast<int32_t>(i));
+                            }
+                        }
+                        for (int32_t idx : miss_idx) {
+                            int32_t pid = sp[idx];
+                            auto acc = gp.cache.access(pid);
+                            if (acc.evicted) flush_page_if_needed(layer, g, acc.evicted_page_id, acc.slot_id);
+                            mt_sel_slots_[g][idx] = acc.slot_id;
+                            if (hybrid_nvme_) {
+                                uint64_t foff = disk_chunk_index(layer, g, pid) * static_cast<uint64_t>(chunk_disk_bytes_);
+                                sync_reqs.push_back({foff, slot_ptr(gp, acc.slot_id)});
+                                stats_.sync_ssd_reads += 1;
+                                stats_.total_ssd_reads += 1;
+                                stats_.ssd_bytes_read += chunk_disk_bytes_;
+                            }
+                        }
+                        gp.cache.clear_batch_protected();
+                    }
+                }
+                if (hybrid_nvme_ && !sync_reqs.empty()) {
+                    auto t0 = std::chrono::steady_clock::now();
+                    nvme_.read_batch_sync(sync_reqs);
+                    auto t1 = std::chrono::steady_clock::now();
+                    stats_.total_io_wait_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+                }
+            }
+        }
+        mt_ta0_ = std::chrono::steady_clock::now();
+        build_peak_first_spans(layer, mt_prior_complete_, mt_prior_tail_, mt_sel_pages_, mt_sel_slots_, mt_dense_temp_bufs_, mt_group_spans_);
+    }
+    mt_barrier_.wait(nth);
+
+    // ---- Phase 3 (ALL nth threads): Parallel GQA sparse attention ----
+    run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, mt_group_spans_, ith, nth);
+    mt_barrier_.wait(nth);
+
+    // ---- Phase 4 (ith == 0): Commit tokens, free temp buffers, launch async prefetch ----
+    if (ith == 0) {
+        auto ta1 = std::chrono::steady_clock::now();
+        stats_.total_attend_ms += std::chrono::duration<double, std::milli>(ta1 - mt_ta0_).count();
+
+        for (auto* tb : mt_dense_temp_bufs_) NvmeAsyncStore::aligned_free_4k(tb);
+        mt_dense_temp_bufs_.clear();
+
+        for (int32_t t = 0; t < n_tokens; ++t) {
+            int rc = append_token_fp16(
+                layer,
+                batch_k16_.data() + static_cast<size_t>(t) * kv_tok_stride,
+                batch_v16_.data() + static_cast<size_t>(t) * kv_tok_stride
+            );
+            if (rc != 0) {
+                mt_rc_ = rc;
+                break;
+            }
+        }
+
+        if (mt_rc_ == 0 && n_tokens <= 4 && !mt_use_dense_ && !mt_reuse_step_ && cfg_.enable_cross_step_prefetch && hybrid_nvme_ && layer + 1 < cfg_.num_layers) {
+            prefetch_next_cross_step(layer);
+        }
+    }
+    mt_barrier_.wait(nth);
+    return mt_rc_;
+}
+
 int MnemeKVEngine::step_batch_impl(
     int32_t layer,
     int32_t pos0,
@@ -771,9 +1297,6 @@ int MnemeKVEngine::step_batch_impl(
     const int32_t d    = cfg_.head_dim;
     const int32_t pt   = cfg_.page_tokens;
     const int32_t n_grp = cfg_.num_head_groups();
-    const int32_t hgs  = cfg_.head_group_size;
-    const int32_t gqa  = cfg_.gqa_group_size();
-    const int32_t qmode = cfg_.kv_quant_mode;
     const size_t q_tok_stride  = static_cast<size_t>(n_qh) * d;
     const size_t kv_tok_stride = static_cast<size_t>(n_kv) * d;
 
@@ -869,28 +1392,48 @@ int MnemeKVEngine::step_batch_impl(
             } else {
                 update_auto_policy(layer, prior_complete);
                 int32_t bp = compute_budget_pages(prior_complete);
-                const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
-                quest_.select_pages_per_group(layer, prior_complete, q_last, bp, sel_pages, pool_.get());
-                if (n_tokens >= 16) {
-                    std::vector<std::vector<int32_t>> sel_first;
-                    quest_.select_pages_per_group(layer, prior_complete, q_rot_fp32, bp, sel_first, pool_.get());
-                    for (int32_t g = 0; g < n_grp; ++g) {
-                        int32_t cap = std::min(pools_[layer][g].ram_slots, bp);
-                        std::vector<int32_t> merged;
-                        merged.reserve(sel_pages[g].size() + sel_first[g].size());
-                        size_t ia = 0, ib = 0;
-                        while (static_cast<int32_t>(merged.size()) < cap && (ia < sel_pages[g].size() || ib < sel_first[g].size())) {
-                            if (ia < sel_pages[g].size()) {
-                                int32_t p = sel_pages[g][ia++];
-                                if (std::find(merged.begin(), merged.end(), p) == merged.end()) merged.push_back(p);
+                const bool can_reuse =
+                    cfg_.step_reuse_interval > 1 &&
+                    n_tokens <= 4 &&
+                    prior_complete > bp &&
+                    reuse_countdown_[layer] > 0 &&
+                    last_quest_prior_complete_[layer] == prior_complete &&
+                    !last_selected_pages_[layer].empty() &&
+                    !last_selected_pages_[layer][0].empty();
+                if (can_reuse) {
+                    sel_pages = last_selected_pages_[layer];
+                    reuse_countdown_[layer] -= 1;
+                } else {
+                    const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
+                    quest_.select_pages_per_group(layer, prior_complete, q_last, bp, sel_pages, pool_.get());
+                    if (n_tokens <= 4 && prior_complete > bp) {
+                        reuse_countdown_[layer] = cfg_.step_reuse_interval - 1;
+                        last_quest_prior_complete_[layer] = prior_complete;
+                    } else {
+                        reuse_countdown_[layer] = 0;
+                        last_quest_prior_complete_[layer] = -1;
+                    }
+                    if (n_tokens >= 16) {
+                        std::vector<std::vector<int32_t>> sel_first;
+                        quest_.select_pages_per_group(layer, prior_complete, q_rot_fp32, bp, sel_first, pool_.get());
+                        for (int32_t g = 0; g < n_grp; ++g) {
+                            int32_t cap = std::min(pools_[layer][g].ram_slots, bp);
+                            std::vector<int32_t> merged;
+                            merged.reserve(sel_pages[g].size() + sel_first[g].size());
+                            size_t ia = 0, ib = 0;
+                            while (static_cast<int32_t>(merged.size()) < cap && (ia < sel_pages[g].size() || ib < sel_first[g].size())) {
+                                if (ia < sel_pages[g].size()) {
+                                    int32_t p = sel_pages[g][ia++];
+                                    if (std::find(merged.begin(), merged.end(), p) == merged.end()) merged.push_back(p);
+                                }
+                                if (static_cast<int32_t>(merged.size()) < cap && ib < sel_first[g].size()) {
+                                    int32_t p = sel_first[g][ib++];
+                                    if (std::find(merged.begin(), merged.end(), p) == merged.end()) merged.push_back(p);
+                                }
                             }
-                            if (static_cast<int32_t>(merged.size()) < cap && ib < sel_first[g].size()) {
-                                int32_t p = sel_first[g][ib++];
-                                if (std::find(merged.begin(), merged.end(), p) == merged.end()) merged.push_back(p);
-                            }
+                            std::sort(merged.begin(), merged.end());
+                            sel_pages[g] = std::move(merged);
                         }
-                        std::sort(merged.begin(), merged.end());
-                        sel_pages[g] = std::move(merged);
                     }
                 }
             }
@@ -965,92 +1508,18 @@ int MnemeKVEngine::step_batch_impl(
     }
 
     auto ta0 = std::chrono::steady_clock::now();
-    std::vector<std::vector<PageSpan>> group_spans(n_grp);
-    for (int32_t g = 0; g < n_grp; ++g) {
-        auto& gp = pools_[layer][g];
-        auto& spans = group_spans[g];
-        spans.reserve(sel_slots[g].size() + (prior_tail > 0 ? 1 : 0));
-        for (int32_t sl : sel_slots[g]) {
-            const void* ptr = (sl >= 0) ? static_cast<const void*>(slot_ptr(gp, sl))
-                                        : static_cast<const void*>(dense_temp_bufs[static_cast<size_t>(-2 - sl)]);
-            spans.push_back({ptr, pt});
-        }
-        if (prior_tail > 0) {
-            spans.push_back({static_cast<const void*>(tail_pages_[layer][g]), prior_tail});
-        }
-    }
+    std::vector<std::vector<PageSpan>> group_spans;
+    build_peak_first_spans(layer, prior_complete, prior_tail, sel_pages, sel_slots, dense_temp_bufs, group_spans);
 
     const int32_t n_thr = pool_->size();
-    if (n_tokens <= 4) {
-        // Decode / MTP verify path: group all GQA Q-heads per KV-head (splitting only when n_tokens*n_kv < n_thr)
-        const int32_t base_jobs = n_tokens * n_kv;
-        const int32_t q_sub = (base_jobs < n_thr && gqa >= 4)
-                                  ? std::min<int32_t>(gqa / 2, (n_thr + base_jobs - 1) / base_jobs)
-                                  : 1;
-        const int32_t total_jobs = base_jobs * q_sub;
-        pool_->parallel_for(total_jobs, [&](int32_t j0, int32_t j1) {
-            const float* q_ptrs[32];
-            float*       o_ptrs[32];
-            int32_t      itoks[32];
-            for (int32_t j = j0; j < j1; ++j) {
-                int32_t sub = j % q_sub;
-                int32_t tk  = j / q_sub;
-                int32_t t   = tk / n_kv;
-                int32_t kh  = tk % n_kv;
-                int32_t q_start = (gqa * sub) / q_sub;
-                int32_t q_end   = (gqa * (sub + 1)) / q_sub;
-                int32_t n_q = q_end - q_start;
-                if (n_q <= 0) continue;
-                int32_t g  = kh / hgs;
-                int32_t lk = kh % hgs;
-                for (int32_t qi = 0; qi < n_q; ++qi) {
-                    int32_t qh = kh * gqa + q_start + qi;
-                    q_ptrs[qi] = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
-                    o_ptrs[qi] = out_fp32   + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
-                    itoks[qi]  = t + 1;
-                }
-                sparse_gqa_attend_group_avx2(
-                    q_ptrs, o_ptrs, itoks, n_q, qmode,
-                    lk, hgs, pt, d, kq_scale,
-                    group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
-                    batch_k16_.data(), batch_v16_.data(), n_kv, kh
-                );
+    if (n_thr > 1) {
+        pool_->parallel_for(n_thr, [&](int32_t t0, int32_t t1) {
+            for (int32_t t = t0; t < t1; ++t) {
+                run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, group_spans, t, n_thr);
             }
         });
     } else {
-        // Prefill path: GQA + Token-Tiled (up to 32 Q-vectors per single KV pass -> ~28x-32x less DDR4 KV reads!)
-        const int32_t tb = std::max<int32_t>(1, std::min<int32_t>(8, std::min<int32_t>(n_tokens, 32 / std::max<int32_t>(1, gqa))));
-        const int32_t n_tiles = (n_tokens + tb - 1) / tb;
-        const int32_t total_jobs = n_tiles * n_kv;
-        pool_->parallel_for(total_jobs, [&](int32_t j0, int32_t j1) {
-            const float* q_ptrs[32];
-            float*       o_ptrs[32];
-            int32_t      itoks[32];
-            for (int32_t j = j0; j < j1; ++j) {
-                int32_t tile = j / n_kv;
-                int32_t kh   = j % n_kv;
-                int32_t t0   = tile * tb;
-                int32_t t1   = std::min(n_tokens, t0 + tb);
-                int32_t g    = kh / hgs;
-                int32_t lk   = kh % hgs;
-                int32_t n_q  = 0;
-                for (int32_t t = t0; t < t1; ++t) {
-                    for (int32_t q_off = 0; q_off < gqa; ++q_off) {
-                        int32_t qh = kh * gqa + q_off;
-                        q_ptrs[n_q] = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
-                        o_ptrs[n_q] = out_fp32   + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
-                        itoks[n_q]  = t + 1;
-                        n_q++;
-                    }
-                }
-                sparse_gqa_attend_group_avx2(
-                    q_ptrs, o_ptrs, itoks, n_q, qmode,
-                    lk, hgs, pt, d, kq_scale,
-                    group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
-                    batch_k16_.data(), batch_v16_.data(), n_kv, kh
-                );
-            }
-        });
+        run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, group_spans, 0, 1);
     }
 
     auto ta1 = std::chrono::steady_clock::now();

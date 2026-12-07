@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-label="mneme-kv v2.1 — Zero-Training Sparse KV-Cache Engine for CPU + NVMe SSD">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-label="mneme-kv v3.0 — Zero-Training Sparse KV-Cache Engine for CPU + NVMe SSD">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#101014" />
@@ -21,8 +21,8 @@
     <rect x="0" y="0" width="1200" height="34" fill="#18171F" />
     <line x1="0" y1="34" x2="1200" y2="34" stroke="#2C2A38" stroke-width="1" />
     <rect x="24" y="13" width="8" height="8" rx="1.5" fill="#FFB800" />
-    <text x="40" y="21" fill="#A29D92" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11" letter-spacing="2">UNIT 02 // MNEME-KV v2.1.0 · SPARSE KV-CACHE ENGINE</text>
-    <text x="1174" y="21" text-anchor="end" fill="#706C7E" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11" letter-spacing="1.5">C++20 · GQA-TILED AVX2 · C99 ABI · ZERO TRAINING · MIT</text>
+    <text x="40" y="21" fill="#A29D92" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11" letter-spacing="2">UNIT 02 // MNEME-KV v3.0.0 · SPARSE KV-CACHE ENGINE</text>
+    <text x="1174" y="21" text-anchor="end" fill="#706C7E" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="11" letter-spacing="1.5">C++20 · ZERO-VPSIGNB AVX2 · GGML-MT · STEPREUSE · MIT</text>
 
     <!-- Left-Aligned Lowercase Wordmark & Stepped Accent Bar -->
     <g transform="translate(56, 134)">
@@ -39,18 +39,18 @@
     <g transform="translate(894, 58)" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace">
       <rect x="0" y="0" width="270" height="48" rx="4" fill="#18171E" stroke="#2F2D3C" stroke-width="1" />
       <rect x="0" y="0" width="4" height="48" fill="#2EE6C5" />
-      <text x="16" y="18" fill="#827E91" font-size="9.5" letter-spacing="1.2">32K AVX2 KERNEL (K8V4)</text>
-      <text x="16" y="38" fill="#2EE6C5" font-size="15.5" font-weight="700">592.5 µs · 14.88× FASTER</text>
+      <text x="16" y="18" fill="#827E91" font-size="9.5" letter-spacing="1.2">32K LIVE DECODE (DDR4-3200)</text>
+      <text x="16" y="38" fill="#2EE6C5" font-size="15.5" font-weight="700">14.1–17.8 tok/s · 5.74×</text>
 
       <rect x="0" y="62" width="270" height="48" rx="4" fill="#18171E" stroke="#2F2D3C" stroke-width="1" />
       <rect x="0" y="62" width="4" height="48" fill="#18D860" />
       <text x="16" y="80" fill="#827E91" font-size="9.5" letter-spacing="1.2">REAL 16K–32K RULER</text>
-      <text x="16" y="100" fill="#18D860" font-size="15.5" font-weight="700">100.0% PASS (18/18)</text>
+      <text x="16" y="100" fill="#18D860" font-size="15.5" font-weight="700">100.0% PASS (12/12)</text>
 
       <rect x="0" y="124" width="270" height="48" rx="4" fill="#18171E" stroke="#2F2D3C" stroke-width="1" />
       <rect x="0" y="124" width="4" height="48" fill="#FFB800" />
-      <text x="16" y="142" fill="#827E91" font-size="9.5" letter-spacing="1.2">PAGE SIZE &amp; UNIT SUITE</text>
-      <text x="16" y="162" fill="#EAE5D9" font-size="15.5" font-weight="700">2.29× SMALLER · 15/15</text>
+      <text x="16" y="142" fill="#827E91" font-size="9.5" letter-spacing="1.2">32K KERNEL &amp; UNIT SUITE</text>
+      <text x="16" y="162" fill="#EAE5D9" font-size="15.5" font-weight="700">428.7 µs · 16/16 PASS</text>
     </g>
 
     <rect x="0" y="275" width="480" height="5" fill="#FFB800" />

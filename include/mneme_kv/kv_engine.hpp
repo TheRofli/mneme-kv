@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -9,6 +11,21 @@
 #include "mneme_kv/types.hpp"
 
 namespace mneme_kv {
+
+// Cache-line isolated cooperative barrier with progressive OS yield (zero busy-spin during NVMe waits!)
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4324)
+#endif
+struct TeamBarrier {
+    alignas(64) std::atomic<int32_t> arrived{0};
+    alignas(64) std::atomic<int32_t> phase{0};
+
+    void wait(int32_t nth);
+};
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 class MnemeKVEngine {
 public:
@@ -48,6 +65,37 @@ public:
         int32_t dense_threshold,
         const int32_t* sel_cells,
         int32_t n_sel_per_tok
+    );
+
+    // v3.0 Zero-oversubscription cooperative MT entry points (called by all nth host threads!)
+    int step_batch_mt_fp32(
+        int32_t layer,
+        int32_t pos0,
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        const float* k_rot_fp32,
+        const float* v_fp32,
+        float* out_fp32,
+        float kq_scale,
+        int32_t dense_threshold,
+        int32_t ith,
+        int32_t nth
+    );
+
+    int step_batch_qsa_mt_fp32(
+        int32_t layer,
+        int32_t pos0,
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        const float* k_rot_fp32,
+        const float* v_fp32,
+        float* out_fp32,
+        float kq_scale,
+        int32_t dense_threshold,
+        const int32_t* sel_cells,
+        int32_t n_sel_per_tok,
+        int32_t ith,
+        int32_t nth
     );
 
     int prefetch_next_mid(
@@ -109,6 +157,42 @@ private:
         int32_t n_sel_per_tok
     );
 
+    int step_batch_mt_impl(
+        int32_t layer,
+        int32_t pos0,
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        const float* k_rot_fp32,
+        const float* v_fp32,
+        float* out_fp32,
+        float kq_scale,
+        int32_t dense_threshold,
+        const int32_t* sel_cells,
+        int32_t n_sel_per_tok,
+        int32_t ith,
+        int32_t nth
+    );
+
+    void build_peak_first_spans(
+        int32_t layer,
+        int32_t prior_complete,
+        int32_t prior_tail,
+        const std::vector<std::vector<int32_t>>& sel_pages,
+        const std::vector<std::vector<int32_t>>& sel_slots,
+        const std::vector<uint8_t*>& dense_temp_bufs,
+        std::vector<std::vector<PageSpan>>& out_spans
+    ) const;
+
+    void run_attend_worker(
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        float* out_fp32,
+        float kq_scale,
+        const std::vector<std::vector<PageSpan>>& group_spans,
+        int32_t ith,
+        int32_t nth
+    ) const;
+
     int32_t compute_budget_pages(int32_t num_complete_pages) const;
     void update_auto_policy(int32_t layer, int32_t num_complete_pages);
     void flush_page_if_needed(int32_t layer, int32_t group, int32_t page_id, int32_t slot_id);
@@ -128,8 +212,10 @@ private:
     std::vector<std::vector<uint8_t*>> tail_pages_;
     std::vector<int32_t> seq_len_;
 
-    // Last selected dynamic pages per [layer][group] for zero-error temporal cross-step prefetch!
+    // Last selected dynamic pages per [layer][group] for zero-error temporal cross-step prefetch & LServe step reuse!
     std::vector<std::vector<std::vector<int32_t>>> last_selected_pages_;
+    std::vector<int32_t> reuse_countdown_;
+    std::vector<int32_t> last_quest_prior_complete_;
 
     // Scratch buffers
     std::vector<float> scratch_norm_;
@@ -141,9 +227,26 @@ private:
 
     // Pending async prefetch state
     int32_t inflight_layer_ = -1;
-    bool    inflight_is_hint_ = false; // true = pure I/O warm-up (still run exact Quest/QSA!), false = Mode A SpecQ
+    bool    inflight_is_hint_ = false;
     std::vector<std::vector<int32_t>> inflight_selected_pages_;
     std::vector<std::vector<int32_t>> inflight_slot_ids_;
+
+    // v3.0 Cooperative external-threadpool state (zero extra OS threads!)
+    TeamBarrier mt_barrier_;
+    int32_t mt_rc_ = 0;
+    bool    mt_need_quest_ = false;
+    bool    mt_reuse_step_ = false;
+    bool    mt_use_dense_ = false;
+    bool    mt_use_qsa_ = false;
+    bool    mt_reuse_inflight_ = false;
+    int32_t mt_prior_complete_ = 0;
+    int32_t mt_prior_tail_ = 0;
+    int32_t mt_budget_p_ = 0;
+    std::vector<std::vector<int32_t>> mt_sel_pages_;
+    std::vector<std::vector<int32_t>> mt_sel_slots_;
+    std::vector<uint8_t*>             mt_dense_temp_bufs_;
+    std::vector<std::vector<PageSpan>> mt_group_spans_;
+    std::chrono::steady_clock::time_point mt_ta0_;
 
     mneme_kv_stats_t stats_{};
 };

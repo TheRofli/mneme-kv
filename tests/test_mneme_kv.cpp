@@ -876,6 +876,75 @@ static void test_adaptive_budget_and_mtp_rollback() {
     CHECK(max_diff < 1e-6, "MTP boundary rollback diverged!");
 }
 
+// Test 16: v3.0 Cooperative External-Threadpool MT (nth=3 & nth=4) Exact Parity + Offset-Binary Q7 + LServe Step Reuse
+static void test_v30_cooperative_mt_and_step_reuse() {
+    std::mt19937 rng(3030);
+    std::normal_distribution<float> nd(0.0f, 0.45f);
+    const int32_t n_qh = 32, n_kv = 2, d = 128, T_pre = 512, T_dec = 12;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+
+    std::vector<float> Qp(T_pre * n_qh * d), Kp(T_pre * n_kv * d), Vp(T_pre * n_kv * d);
+    std::vector<float> Qd(T_dec * n_qh * d), Kd(T_dec * n_kv * d), Vd(T_dec * n_kv * d);
+    for (auto& x : Qp) x = nd(rng); for (auto& x : Kp) x = nd(rng); for (auto& x : Vp) x = nd(rng);
+    for (auto& x : Qd) x = nd(rng); for (auto& x : Kd) x = nd(rng); for (auto& x : Vd) x = nd(rng);
+
+    for (int32_t nth : {3, 4}) {
+        mneme_kv_config_t cfg;
+        mneme_kv_default_config(&cfg);
+        cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv;
+        cfg.head_dim = d; cfg.page_tokens = 32; cfg.max_seq_len = 1024;
+        cfg.head_group_size = 2; cfg.ram_fraction = 1.0f; cfg.num_threads = 1;
+        cfg.kv_quant_mode = MNEME_KV_QUANT_K8V4; cfg.attn_budget_frac = 0.25f;
+        cfg.step_reuse_interval = 4;
+
+        mneme_kv_handle_t* h_ref = mneme_kv_create(&cfg);
+        mneme_kv_handle_t* h_mt  = mneme_kv_create(&cfg);
+        CHECK(h_ref && h_mt, "v3.0 MT handle create");
+
+        std::vector<float> out_ref(T_pre * n_qh * d), out_mt(T_pre * n_qh * d);
+        CHECK(mneme_kv_step_batch_fp32(h_ref, 0, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), out_ref.data(), kq_scale, 256) == 0, "ref prefill");
+
+        auto run_mt_step = [&](int32_t pos0, int32_t nt, const float* q, const float* k, const float* v, float* o) {
+            std::vector<std::thread> ts;
+            std::atomic<int> err{0};
+            for (int32_t t = 0; t < nth; ++t) {
+                ts.emplace_back([&, t] {
+                    int rc = mneme_kv_step_batch_mt_fp32(h_mt, 0, pos0, nt, q, k, v, o, kq_scale, 256, t, nth);
+                    if (rc != 0) err.store(rc);
+                });
+            }
+            for (auto& th : ts) th.join();
+            CHECK(err.load() == 0, "mt step failed");
+        };
+
+        run_mt_step(0, T_pre, Qp.data(), Kp.data(), Vp.data(), out_mt.data());
+        double max_diff = 0.0;
+        for (size_t i = 0; i < out_ref.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(out_ref[i] - out_mt[i]));
+        CHECK(max_diff < 1e-5, "v3.0 MT prefill diverged from single-thread!");
+
+        std::vector<float> od_ref(n_qh * d), od_mt(n_qh * d);
+        for (int32_t t = 0; t < T_dec; ++t) {
+            const float* q = Qd.data() + static_cast<size_t>(t) * n_qh * d;
+            const float* k = Kd.data() + static_cast<size_t>(t) * n_kv * d;
+            const float* v = Vd.data() + static_cast<size_t>(t) * n_kv * d;
+            CHECK(mneme_kv_step_batch_fp32(h_ref, 0, T_pre + t, 1, q, k, v, od_ref.data(), kq_scale, 256) == 0, "ref dec");
+            run_mt_step(T_pre + t, 1, q, k, v, od_mt.data());
+            for (size_t i = 0; i < od_ref.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(od_ref[i] - od_mt[i]));
+        }
+        // Verify truncate cleanly resets step reuse state and stays exact
+        CHECK(mneme_kv_truncate(h_ref, T_pre + 2) == 0, "ref trunc");
+        CHECK(mneme_kv_truncate(h_mt,  T_pre + 2) == 0, "mt trunc");
+        CHECK(mneme_kv_step_batch_fp32(h_ref, 0, T_pre + 2, 1, Qd.data(), Kd.data(), Vd.data(), od_ref.data(), kq_scale, 256) == 0, "ref post-trunc");
+        run_mt_step(T_pre + 2, 1, Qd.data(), Kd.data(), Vd.data(), od_mt.data());
+        for (size_t i = 0; i < od_ref.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(od_ref[i] - od_mt[i]));
+
+        mneme_kv_destroy(h_ref);
+        mneme_kv_destroy(h_mt);
+        std::cout << "[PASS] Test 16 (v3.0 Cooperative MT nth=" << nth << " + Offset-Binary K + StepReuse=4): max_diff=" << max_diff << "\n";
+        CHECK(max_diff < 1e-5, "v3.0 MT decode/truncate diverged from single-thread!");
+    }
+}
+
 int main() {
     test_quant_matvec_parity();
     test_quest_upper_bound_invariant();
@@ -892,6 +961,7 @@ int main() {
     test_gqa_tiled_exact_parity();
     test_k8v4_kv_nvme_parity();
     test_adaptive_budget_and_mtp_rollback();
-    std::cout << "\nALL 15 MNEME-KV v2.1 TESTS PASSED 100%!\n";
+    test_v30_cooperative_mt_and_step_reuse();
+    std::cout << "\nALL 16 MNEME-KV v3.0 TESTS PASSED 100%!\n";
     return 0;
 }

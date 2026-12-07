@@ -14,6 +14,10 @@ EVICT_AUTO = 0
 EVICT_LRU = 1
 EVICT_S3FIFO = 2
 
+QUANT_FP16 = 0
+QUANT_Q8_0 = 1
+QUANT_K8V4 = 2
+
 
 class MnemeKVConfig(ctypes.Structure):
     _fields_ = [
@@ -32,6 +36,13 @@ class MnemeKVConfig(ctypes.Structure):
         ("num_threads", ctypes.c_int32),
         ("rope_theta", ctypes.c_float),
         ("nvme_slab_path", ctypes.c_char_p),
+        ("quest_alpha", ctypes.c_float),
+        ("enable_successor_cofetch", ctypes.c_int32),
+        ("enable_cross_step_prefetch", ctypes.c_int32),
+        ("kv_quant_mode", ctypes.c_int32),
+        ("adaptive_top_p", ctypes.c_float),
+        ("min_budget_frac", ctypes.c_float),
+        ("step_reuse_interval", ctypes.c_int32),
     ]
 
 
@@ -116,6 +127,9 @@ class MnemeKVCache:
         head_group_size=4,
         num_threads=0,
         rope_theta=1000000.0,
+        kv_quant_mode=QUANT_K8V4,
+        adaptive_top_p=0.0,
+        step_reuse_interval=1,
         dll_path=None,
     ):
         self._lib = _load_dll(dll_path)
@@ -131,6 +145,9 @@ class MnemeKVCache:
         self.cfg.ram_fraction = ram_fraction
         self.cfg.num_threads = num_threads
         self.cfg.rope_theta = rope_theta
+        self.cfg.kv_quant_mode = kv_quant_mode
+        self.cfg.adaptive_top_p = adaptive_top_p
+        self.cfg.step_reuse_interval = step_reuse_interval
         self._slab_bytes = nvme_slab_path.encode("utf-8") if nvme_slab_path else None
         self.cfg.nvme_slab_path = self._slab_bytes
 

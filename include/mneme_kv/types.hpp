@@ -66,6 +66,7 @@ struct EngineConfig {
     int32_t kv_quant_mode = MNEME_KV_QUANT_FP16;
     float   adaptive_top_p = 0.0f;           // 0.0 = disabled (fixed budget); e.g. 0.95 = DuoAttention-style score-adaptive pruning
     float   min_budget_frac = 0.04f;         // floor fraction when adaptive_top_p > 0
+    int32_t step_reuse_interval = 1;         // v3.0: 1 = every step; 2..8 = LServe-style temporal Quest page reuse during decode
 
     int32_t hidden_size() const { return num_q_heads * head_dim; }
     int32_t gqa_group_size() const { return num_q_heads / num_kv_heads; }
@@ -145,6 +146,7 @@ struct EngineConfig {
         }
         e.adaptive_top_p = (c.adaptive_top_p > 0.50f && c.adaptive_top_p < 0.9995f) ? c.adaptive_top_p : 0.0f;
         e.min_budget_frac = (c.min_budget_frac > 0.005f && c.min_budget_frac <= 1.0f) ? c.min_budget_frac : 0.04f;
+        e.step_reuse_interval = (c.step_reuse_interval >= 2) ? std::min<int32_t>(c.step_reuse_interval, 16) : 1;
         return e;
     }
 };

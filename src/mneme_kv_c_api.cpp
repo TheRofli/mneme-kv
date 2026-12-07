@@ -33,6 +33,7 @@ MNEME_KV_API void mneme_kv_default_config(mneme_kv_config_t* cfg) {
     cfg->kv_quant_mode              = MNEME_KV_QUANT_FP16;
     cfg->adaptive_top_p             = 0.0f;
     cfg->min_budget_frac            = 0.04f;
+    cfg->step_reuse_interval        = 1;
 }
 
 MNEME_KV_API mneme_kv_handle_t* mneme_kv_create(const mneme_kv_config_t* cfg) {
@@ -87,6 +88,42 @@ MNEME_KV_API int mneme_kv_step_batch_qsa_fp32(
     int32_t n_sel_per_tok
 ) {
     return h ? h->engine.step_batch_qsa_fp32(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok) : -1;
+}
+
+MNEME_KV_API int mneme_kv_step_batch_mt_fp32(
+    mneme_kv_handle_t* h,
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    int32_t ith,
+    int32_t nth
+) {
+    return h ? h->engine.step_batch_mt_fp32(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, ith, nth) : -1;
+}
+
+MNEME_KV_API int mneme_kv_step_batch_qsa_mt_fp32(
+    mneme_kv_handle_t* h,
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    const int32_t* sel_cells,
+    int32_t n_sel_per_tok,
+    int32_t ith,
+    int32_t nth
+) {
+    return h ? h->engine.step_batch_qsa_mt_fp32(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok, ith, nth) : -1;
 }
 
 MNEME_KV_API int mneme_kv_append_token_fp16(mneme_kv_handle_t* h, int32_t layer, const uint16_t* k_fp16, const uint16_t* v_fp16) {

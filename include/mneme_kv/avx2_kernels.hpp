@@ -99,6 +99,42 @@ void quest_box_alpha_dot_group_avx2(
     float* out_scores            // [n_q]
 );
 
+// v3.0 Pre-quantized Q8 Quest helpers (offset-binary zero-vpsignb 4-query INT8 dot + 8-wide AVX2 fast_exp softmax)
+void quantize_row_q8_0_scaled(const float* src, BlockQ8_0* dst, int32_t cols, float scale_mul);
+void quantize_row_q7_bias_scaled(const float* src, BlockQ8_0* dst, float* bias_out, int32_t cols, float scale_mul);
+void quantize_row_q8_0_abs_scaled(const float* src, BlockQ8_0* dst, int32_t cols, float scale_mul);
+void quantize_mid_rad_fp16_to_q8kv(
+    const uint16_t* k_min_fp16,
+    const uint16_t* k_max_fp16,
+    BlockQ8KV* dst_mid,
+    BlockQ8KV* dst_rad,
+    int32_t head_dim
+);
+
+// Scores `n_q` pre-quantized Q-heads against `num_pages` pre-quantized Q8 page boxes, writing
+// logits[q * num_pages + p] and row maxes max_out[q] in one cache-blocked 4-query AVX2 pass!
+void quest_score_q8_pages_avx2(
+    const BlockQ8_0* q_q7,       // [n_q * nb] 7-bit [-64..+64], pre-scaled by inv_sqrt_d
+    const float*     q_bias,     // [n_q * nb] precomputed 128 * sum(q_q7.qs) * q_q7.scale
+    const BlockQ8_0* qabs_q8,    // [n_q * nb] pre-scaled by alpha * inv_sqrt_d, all qs >= 0
+    int32_t n_q,
+    int32_t nb,
+    const BlockQ8KV* k_mid_q8,   // [num_pages * nb]
+    const BlockQ8KV* k_rad_q8,   // [num_pages * nb], all qs >= 0
+    int32_t num_pages,
+    float* logits_out,           // [n_q * num_pages]
+    float* max_out               // [n_q]
+);
+
+// 8-wide AVX2 minimax polynomial softmax over `logits[n_q][num_pages]` accumulated into `dst_scores[num_pages]`
+void quest_softmax_accum_avx2(
+    const float* logits,         // [n_q * num_pages]
+    const float* max_ls,         // [n_q]
+    int32_t n_q,
+    int32_t num_pages,
+    float* dst_scores            // [num_pages] (added into)
+);
+
 // Page descriptor for FP16 or Q8_0 coalesced KV pages
 struct PageSpan {
     const void* chunk_base;     // base of coalesced chunk [2][head_group_size][page_tokens][vec_bytes]

@@ -1,10 +1,45 @@
-# `mneme-kv` Benchmarks & Cross-Architecture Validation (`v1.0`, `v2.0` & `v2.1`)
+# `mneme-kv` Benchmarks & Cross-Architecture Validation (`v1.0`, `v2.0`, `v2.1` & `v3.0`)
 
-All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`, `ibm-granite/granite-3.1-3b-a800m-instruct` MoE, `MiniCPM5-15B-A2.5B`, and hybrid DeltaNet+QSA `Qwen4-35B-A3B` inside `TheRofli/mnemonic v6.0–v6.1`) and real hardware (`AMD Ryzen 7 5800XT` 8C/16T Dual-Channel DDR4-3200 + `Samsung SSD 970 EVO Plus 1TB NVMe`, Windows 11, `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING`).
+All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`, `ibm-granite/granite-3.1-3b-a800m-instruct` MoE, `MiniCPM5-15B-A2.5B`, and hybrid DeltaNet+QSA `Qwen4-35B-A3B` inside `TheRofli/mnemonic v6.0–v6.2`) and real hardware (`AMD Ryzen 7 5800XT` 8C/16T Dual-Channel DDR4-3200 + `Samsung SSD 970 EVO Plus 1TB NVMe`, Windows 11, `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING`).
 
 > **Raw Provenance:**
+> - **v3.0 Live `4K / 16K / 32K` + Offset-Binary AVX2 + `ggml-MT` + `StepReuse=4` + `12/12` RULER:** [`benchmarks/v30_live_speed_and_ruler.json`](benchmarks/v30_live_speed_and_ruler.json)
 > - **v2.1 Live `4K / 16K / 32K` + `K8V4` + Score-Adaptive + `Qwen4` MTP + `18/18` RULER:** [`benchmarks/v21_live_benchmarks.json`](benchmarks/v21_live_benchmarks.json)
 > - **v2.0 Live `llama.cpp` + `16K–32K` RULER JSONs:** [`benchmarks/v20_live_benchmarks.json`](benchmarks/v20_live_benchmarks.json), [`benchmarks/v20_ruler_eval.json`](benchmarks/v20_ruler_eval.json)
+
+---
+
+## v3.0 — Zero-Oversubscription `ggml-MT`, Zero-`vpsignb` Offset-Binary AVX2 & `LServe StepReuse=4`
+
+Raw JSON: [`benchmarks/v30_live_speed_and_ruler.json`](benchmarks/v30_live_speed_and_ruler.json) (Zero-Lag **`-t 3`** on `MiniCPM5`, **`-t 4`** on `Qwen4-35B`, `16/16` C++ unit tests PASS with 0 warnings).
+
+### Live Steady-State `4K / 16K / 32K` Throughput (`n_gen=64`, `--ignore-eos`)
+
+| Model & Context | Configuration | Prefill (`t/s`) | Decode (`tok/s`) | Peak WS | `attn` / `io_wait` | `ram_hit` | Speedup vs Stock / `v2.1` |
+|---|---|---:|---:|---:|---|---:|---|
+| `MiniCPM5 4K` | `5.56 GiB` SSD + Pure-RAM `K8V4` (`-t 3`) | `65.1` | **`14.70`** | `5.56 GiB` | **`2.28` / `0.00 ms/t`** | `100.0%` | **`1.75×` vs Stock Q8** (`8.4`) |
+| `MiniCPM5 4K` | Full-RAM + Pure-RAM `K8V4` (`-t 3`) | `71.2` | **`15.30–19.40`** | `7.84 GiB` | **`2.55–3.39` / `0.00 ms/t`** | `100.0%` | **`1.8×–2.3×` vs Stock Q8** |
+| **`MiniCPM5 16K`** | **`5.57 GiB` SSD + `20/80` NVMe Turbo (`-t 3`)** | **`73.3`** | **`14.50`** | **`5.57 GiB`** | **`6.27` / `1.68 ms/t`** | **`94.3%`** | **`+66.7%` vs v2.1 · `2.54×` vs Stock FR** |
+| **`MiniCPM5 16K`** | **Full-RAM + `20/80` NVMe Lossless / Turbo (`-t 3`)** | **`84.5`** | **`17.00`** | `7.96–8.00 GiB` | **`7.33–7.55` / `1.74 ms/t`** | **`94.7%`** | **`+39.3%` vs v2.1 · `2.98×` vs Stock** |
+| **`MiniCPM5 32K`** | **`5.64 GiB` SSD + `20/80` NVMe Turbo (`-t 3`)** | **`74.6`** | **`14.10`** | **`5.64 GiB`** | **`10.50` / `2.30 ms/t`** | **`91.2%`** | **`+88.0%` vs v2.1 · `4.55×` vs Stock FR** |
+| **`MiniCPM5 32K`** | **Full-RAM + `20/80` NVMe Lossless (`-t 3`)** | `78.5` | **`14.30`** | `8.07 GiB` | `14.79` / `2.84 ms/t` | `93.0%` | **`+50.5%` vs v2.1 · `4.61×` vs Stock** |
+| **`MiniCPM5 32K`** | **Full-RAM + `20/80` NVMe Turbo (`-t 3`)** | **`83.9`** | **`17.80`** | **`8.04 GiB`** | **`10.43` / `2.22 ms/t`** | **`91.1%`** | **`+49.6%` vs v2.1 · `5.74×` vs Stock `3.1`!** |
+| **`Qwen4 16K` QSA** | **`4250M` SSD + `65k` MTP + `v3.0 QSA` Turbo (`-t 4`)** | `42.9` | **`9.10`** | `8.18 GiB` | **`4.68` / `4.60 ms/t`** | `88.3%` | **`+82.0%` vs Stock `5.0`** |
+| **`Qwen4 32K` QSA** | **`4250M` SSD + `65k` MTP + `v3.0 QSA` Turbo (`-t 4`)** | **`42.0`** | **`7.50`** | `8.37 GiB` | **`9.05` / `7.31 ms/t`** | **`91.0%`** | **`+25.0%` vs Stock `6.0`** (`-t 4` Zero-Lag) |
+
+### `v3.0` Real End-to-End `16K–32K` RULER (`12/12` = `100.0%` PASS)
+
+| Model & Context | KV Mode (`20/80` NVMe, `StepReuse=4`) | `S-NIAH-50` | `MK-NIAH` | `VT-4hop` | `CWE-top5` | **RULER Avg** | Decode (`tok/s`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **MiniCPM5 `16K`** | **`v3.0 K8V4 + StepReuse=4 + adapt=0.75` (`-t 3`)** | **`1.00`** (`14.6`) | **`1.00`** (`16.1`) | **`1.00`** (**`17.3`**) | **`1.00`** (`12.8`) | **`100.0%`** | **`12.8–17.3`** |
+| **MiniCPM5 `32K`** | **`v3.0 K8V4 + StepReuse=4 + adapt=0.75` (`-t 3`)** | **`1.00`** (`13.6`) | **`1.00`** (**`15.2`**) | **`1.00`** (`13.5`) | **`1.00`** (`8.6`) | **`100.0%`** | **`8.6–15.2`** |
+| **Qwen4-35B `16K`** | **`v3.0 QSA K8V4 + 65k MTP` (`-t 4`, `4250M`)** | **`1.00`** (`5.5`) | **`1.00`** (`6.7`) | **`1.00`** (`5.7`) | **`1.00`** (`5.8`) | **`100.0%`** | **`5.5–6.7`** |
+
+### `v3.0` Standalone Kernel Microbenchmark (`bench_mneme_kv.exe`, `28Q / 4KV / d=128`) & Tests (`16/16 PASS`)
+- `8,192` ctx: **`K8V4 Sparse = 123.1 µs`** (`10.87×` vs FP16 Dense, `1.59×` vs `v2.1` `196.3 µs`).
+- `32,768` ctx: **`Q8_0 Sparse = 428.7 µs`** (`20.6×` vs `v2.0` Dense `8,818.5 µs`) / **`K8V4 Sparse = 450.0–482.0 µs`** (`1.3×` vs `v2.1`).
+- `65,536` ctx: **`K8V4 Sparse = 1,008.9 µs`** (`19.5×` vs `v2.0` Dense).
+- **Test 16 (`v3.0` Cooperative MT `nth=3, 4` + Offset-Binary K + `StepReuse=4` + Truncate):** `nth=3 max_diff = 3.73e-8`, `nth=4 max_diff = 0`, `Test 10 Q8 cos = 0.999986`, `Test 14 K8V4 cos = 0.995706`.
 
 ---
 
