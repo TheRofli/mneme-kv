@@ -30,6 +30,15 @@ struct BlockQ8KV {
 #pragma pack(pop)
 static_assert(sizeof(BlockQ8KV) == 34, "BlockQ8KV must be 34 bytes");
 
+// Compact group-32 Q4_0 V block (fp16 scale + 16 packed bytes = 18 bytes vs 64 bytes FP16 -> 3.56x smaller!)
+#pragma pack(push, 2)
+struct BlockQ4KV {
+    uint16_t scale_fp16;
+    uint8_t  qs[16]; // 32 signed 4-bit nibbles (stored +8 unsigned in [1..15])
+};
+#pragma pack(pop)
+static_assert(sizeof(BlockQ4KV) == 18, "BlockQ4KV must be 18 bytes");
+
 struct EngineConfig {
     int32_t num_layers = 28;
     int32_t num_q_heads = 28;
@@ -50,29 +59,52 @@ struct EngineConfig {
 
     std::string nvme_slab_path;
 
-    // v2.0 features
+    // v2.0 & v2.1 features
     float   quest_alpha = 0.25f;             // BasinKV radius weight (1.0f = unweighted Quest)
     bool    enable_successor_cofetch = true; // 1-hop (b+1) boundary co-fetch within budget
     bool    enable_cross_step_prefetch = true;
     int32_t kv_quant_mode = MNEME_KV_QUANT_FP16;
+    float   adaptive_top_p = 0.0f;           // 0.0 = disabled (fixed budget); e.g. 0.95 = DuoAttention-style score-adaptive pruning
+    float   min_budget_frac = 0.04f;         // floor fraction when adaptive_top_p > 0
 
     int32_t hidden_size() const { return num_q_heads * head_dim; }
     int32_t gqa_group_size() const { return num_q_heads / num_kv_heads; }
     int32_t num_head_groups() const { return num_kv_heads / head_group_size; }
     int32_t max_pages() const { return (max_seq_len + page_tokens - 1) / page_tokens; }
     bool    is_q8_kv() const { return kv_quant_mode == MNEME_KV_QUANT_Q8_0; }
+    bool    is_k8v4_kv() const { return kv_quant_mode == MNEME_KV_QUANT_K8V4; }
+    bool    uses_q8_k() const { return kv_quant_mode == MNEME_KV_QUANT_Q8_0 || kv_quant_mode == MNEME_KV_QUANT_K8V4; }
 
-    // Byte size of ONE token's K (or V) vector for a single KV head
-    size_t kv_vec_bytes() const {
+    // Byte size of ONE token's K vector for a single KV head
+    size_t k_vec_bytes() const {
+        if (uses_q8_k()) {
+            return static_cast<size_t>(head_dim / 32) * sizeof(BlockQ8KV);
+        }
+        return static_cast<size_t>(head_dim) * sizeof(uint16_t);
+    }
+
+    // Byte size of ONE token's V vector for a single KV head
+    size_t v_vec_bytes() const {
+        if (is_k8v4_kv()) {
+            return static_cast<size_t>(head_dim / 32) * sizeof(BlockQ4KV);
+        }
         if (is_q8_kv()) {
             return static_cast<size_t>(head_dim / 32) * sizeof(BlockQ8KV);
         }
         return static_cast<size_t>(head_dim) * sizeof(uint16_t);
     }
 
-    // Exact bytes of ONE coalesced KV page chunk (K + V for `head_group_size` heads, `page_tokens`)
+    size_t k_plane_bytes() const {
+        return static_cast<size_t>(head_group_size) * page_tokens * k_vec_bytes();
+    }
+
+    size_t v_plane_bytes() const {
+        return static_cast<size_t>(head_group_size) * page_tokens * v_vec_bytes();
+    }
+
+    // Exact bytes of ONE coalesced KV page chunk (K plane followed by V plane)
     size_t chunk_payload_bytes() const {
-        return static_cast<size_t>(2) * head_group_size * page_tokens * kv_vec_bytes();
+        return k_plane_bytes() + v_plane_bytes();
     }
 
     // 4 KiB sector-aligned disk stride for FILE_FLAG_NO_BUFFERING
@@ -106,7 +138,13 @@ struct EngineConfig {
         e.quest_alpha = (c.quest_alpha > 0.0f && c.quest_alpha <= 1.0f) ? c.quest_alpha : 0.25f;
         e.enable_successor_cofetch = (c.enable_successor_cofetch != 0);
         e.enable_cross_step_prefetch = (c.enable_cross_step_prefetch != 0);
-        e.kv_quant_mode = (c.kv_quant_mode == MNEME_KV_QUANT_Q8_0) ? MNEME_KV_QUANT_Q8_0 : MNEME_KV_QUANT_FP16;
+        if (c.kv_quant_mode == MNEME_KV_QUANT_Q8_0 || c.kv_quant_mode == MNEME_KV_QUANT_K8V4) {
+            e.kv_quant_mode = c.kv_quant_mode;
+        } else {
+            e.kv_quant_mode = MNEME_KV_QUANT_FP16;
+        }
+        e.adaptive_top_p = (c.adaptive_top_p > 0.50f && c.adaptive_top_p < 0.9995f) ? c.adaptive_top_p : 0.0f;
+        e.min_budget_frac = (c.min_budget_frac > 0.005f && c.min_budget_frac <= 1.0f) ? c.min_budget_frac : 0.04f;
         return e;
     }
 };

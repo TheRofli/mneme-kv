@@ -45,7 +45,8 @@ typedef enum mneme_kv_eviction_mode {
 
 typedef enum mneme_kv_quant_mode {
     MNEME_KV_QUANT_FP16 = 0, /* IEEE-754 binary16 K/V pages */
-    MNEME_KV_QUANT_Q8_0 = 1  /* Group-32 symmetric INT8 + FP16 scale (~1.88x smaller RAM & NVMe I/O) */
+    MNEME_KV_QUANT_Q8_0 = 1, /* Group-32 symmetric INT8 + FP16 scale (~1.88x smaller RAM & NVMe I/O) */
+    MNEME_KV_QUANT_K8V4 = 2  /* Asymmetric K=Q8_0 (exact scoring) + V=Q4_0 (~2.29x smaller than FP16) */
 } mneme_kv_quant_mode_t;
 
 typedef struct mneme_kv_config {
@@ -72,7 +73,11 @@ typedef struct mneme_kv_config {
     float   quest_alpha;                /* Quest radius weight in [0,1]; default 0.25f (1.0f = classic Quest) */
     int32_t enable_successor_cofetch;   /* 1 = co-fetch (b+1) boundary page for top picks within budget (default 1) */
     int32_t enable_cross_step_prefetch; /* 1 = auto async prefetch layer+1 after decode step (exact fallback, default 1) */
-    int32_t kv_quant_mode;              /* mneme_kv_quant_mode_t: 0=FP16 (default), 1=Q8_0 (~1.88x smaller) */
+    int32_t kv_quant_mode;              /* mneme_kv_quant_mode_t: 0=FP16, 1=Q8_0, 2=K8V4 */
+
+    /* ---- v2.1 extensions (score-adaptive layer budget / Turbo KV) ---- */
+    float   adaptive_top_p;             /* 0.0 = fixed budget B; (0.5..0.999) = stop adding mid pages once Quest mass >= top_p */
+    float   min_budget_frac;            /* minimum page fraction floor when adaptive_top_p > 0 (default 0.04f) */
 } mneme_kv_config_t;
 
 typedef struct mneme_kv_stats {

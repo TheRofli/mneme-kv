@@ -11,7 +11,7 @@ MnemeKVEngine::MnemeKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
         cfg_.head_dim <= 0 || cfg_.page_tokens <= 0 || cfg_.max_seq_len <= 0 ||
         (cfg_.num_q_heads % cfg_.num_kv_heads) != 0 ||
         (cfg_.num_kv_heads % cfg_.head_group_size) != 0 ||
-        (cfg_.is_q8_kv() && (cfg_.head_dim % 32) != 0)) {
+        (cfg_.uses_q8_k() && (cfg_.head_dim % 32) != 0)) {
         valid_ = false;
         return;
     }
@@ -158,7 +158,7 @@ int MnemeKVEngine::truncate_layer(int32_t layer, int32_t new_seq_len) {
     const int32_t hgs = cfg_.head_group_size;
     const int32_t d   = cfg_.head_dim;
     const int32_t n_grp = cfg_.num_head_groups();
-    const bool q8 = cfg_.is_q8_kv();
+    const bool q8k = cfg_.uses_q8_k();
 
     for (int32_t g = 0; g < n_grp; ++g) {
         last_selected_pages_[layer][g].clear();
@@ -215,7 +215,7 @@ int MnemeKVEngine::truncate_layer(int32_t layer, int32_t new_seq_len) {
         const size_t head_stride_q8  = static_cast<size_t>(pt) * nb;
         for (int32_t t = 0; t < new_tail; ++t) {
             for (int32_t g = 0; g < n_grp; ++g) {
-                if (!q8) {
+                if (!q8k) {
                     const uint16_t* chunk = reinterpret_cast<const uint16_t*>(tail_pages_[layer][g]);
                     for (int32_t lk = 0; lk < hgs; ++lk) {
                         int32_t kh = g * hgs + lk;
@@ -307,13 +307,14 @@ int MnemeKVEngine::append_token_fp16(int32_t layer, const uint16_t* k_fp16, cons
     const int32_t hgs = cfg_.head_group_size;
     const int32_t pt  = cfg_.page_tokens;
     const int32_t d   = cfg_.head_dim;
-    const bool q8 = cfg_.is_q8_kv();
+    const bool q8k    = cfg_.uses_q8_k();
+    const bool q4v    = cfg_.is_k8v4_kv();
 
     // 1. Update Quest min/max bounding box in RAM
     quest_.update_token_fp16(layer, page_id, tok_in_page == 0, k_fp16);
 
-    // 2. Write token K/V into partial tail page (FP16 or Q8_0)
-    if (!q8) {
+    // 2. Write token K/V into partial tail page (FP16, Q8_0, or K8V4)
+    if (!q8k) {
         const size_t kv_plane_elems = static_cast<size_t>(hgs) * pt * d;
         const size_t head_stride    = static_cast<size_t>(pt) * d;
         for (int32_t g = 0; g < cfg_.num_head_groups(); ++g) {
@@ -328,16 +329,23 @@ int MnemeKVEngine::append_token_fp16(int32_t layer, const uint16_t* k_fp16, cons
         }
     } else {
         const int32_t nb = d / 32;
-        const size_t kv_plane_blk = static_cast<size_t>(hgs) * pt * nb;
         const size_t head_stride_blk = static_cast<size_t>(pt) * nb;
+        const size_t k_plane_bytes   = cfg_.k_plane_bytes();
         for (int32_t g = 0; g < cfg_.num_head_groups(); ++g) {
-            BlockQ8KV* chunk = reinterpret_cast<BlockQ8KV*>(tail_pages_[layer][g]);
+            uint8_t*   raw   = tail_pages_[layer][g];
+            BlockQ8KV* k_chn = reinterpret_cast<BlockQ8KV*>(raw);
+            uint8_t*   v_raw = raw + k_plane_bytes;
             for (int32_t lk = 0; lk < hgs; ++lk) {
                 int32_t kh = g * hgs + lk;
-                BlockQ8KV* dst_k = chunk + static_cast<size_t>(lk) * head_stride_blk + static_cast<size_t>(tok_in_page) * nb;
-                BlockQ8KV* dst_v = chunk + kv_plane_blk + static_cast<size_t>(lk) * head_stride_blk + static_cast<size_t>(tok_in_page) * nb;
+                BlockQ8KV* dst_k = k_chn + static_cast<size_t>(lk) * head_stride_blk + static_cast<size_t>(tok_in_page) * nb;
                 quantize_vec_fp16_to_q8kv(k_fp16 + static_cast<size_t>(kh) * d, dst_k, d);
-                quantize_vec_fp16_to_q8kv(v_fp16 + static_cast<size_t>(kh) * d, dst_v, d);
+                if (!q4v) {
+                    BlockQ8KV* dst_v = reinterpret_cast<BlockQ8KV*>(v_raw) + static_cast<size_t>(lk) * head_stride_blk + static_cast<size_t>(tok_in_page) * nb;
+                    quantize_vec_fp16_to_q8kv(v_fp16 + static_cast<size_t>(kh) * d, dst_v, d);
+                } else {
+                    BlockQ4KV* dst_v = reinterpret_cast<BlockQ4KV*>(v_raw) + static_cast<size_t>(lk) * head_stride_blk + static_cast<size_t>(tok_in_page) * nb;
+                    quantize_vec_fp16_to_q4kv(v_fp16 + static_cast<size_t>(kh) * d, dst_v, d);
+                }
             }
         }
     }
@@ -408,7 +416,7 @@ int MnemeKVEngine::prefetch_next_from_q(int32_t next_layer, const float* q_hat_r
 
     update_auto_policy(next_layer, num_complete);
     int32_t budget_p = compute_budget_pages(num_complete);
-    quest_.select_pages_per_group(next_layer, num_complete, q_hat_rot_fp32, budget_p, inflight_selected_pages_);
+    quest_.select_pages_per_group(next_layer, num_complete, q_hat_rot_fp32, budget_p, inflight_selected_pages_, pool_.get());
 
     const int32_t n_grp = cfg_.num_head_groups();
     inflight_slot_ids_.resize(n_grp);
@@ -566,7 +574,7 @@ int MnemeKVEngine::attend_layer(
     const int32_t hgs          = cfg_.head_group_size;
     const int32_t gqa          = cfg_.gqa_group_size();
     const int32_t d            = cfg_.head_dim;
-    const bool q8              = cfg_.is_q8_kv();
+    const int32_t qmode        = cfg_.kv_quant_mode;
 
     std::vector<std::vector<int32_t>> sel_pages(n_grp);
     std::vector<std::vector<int32_t>> sel_slots(n_grp);
@@ -587,7 +595,7 @@ int MnemeKVEngine::attend_layer(
             } else {
                 update_auto_policy(layer, num_complete);
                 int32_t bp = compute_budget_pages(num_complete);
-                quest_.select_pages_per_group(layer, num_complete, q_rot_fp32, bp, sel_pages);
+                quest_.select_pages_per_group(layer, num_complete, q_rot_fp32, bp, sel_pages, pool_.get());
                 last_selected_pages_[layer] = sel_pages;
             }
 
@@ -665,26 +673,35 @@ int MnemeKVEngine::attend_layer(
         }
     }
 
-    pool_->parallel_for(cfg_.num_q_heads, [&](int32_t qh0, int32_t qh1) {
-        for (int32_t qh = qh0; qh < qh1; ++qh) {
-            int32_t kh = qh / gqa;
+    const int32_t n_kv = cfg_.num_kv_heads;
+    const int32_t n_thr = pool_->size();
+    const int32_t q_sub = (n_kv < n_thr && gqa >= 4)
+                              ? std::min<int32_t>(gqa / 2, (n_thr + n_kv - 1) / n_kv)
+                              : 1;
+    const int32_t total_jobs = n_kv * q_sub;
+    pool_->parallel_for(total_jobs, [&](int32_t j0, int32_t j1) {
+        const float* q_ptrs[32];
+        float*       o_ptrs[32];
+        for (int32_t j = j0; j < j1; ++j) {
+            int32_t kh  = j / q_sub;
+            int32_t sub = j % q_sub;
+            int32_t q_start = (gqa * sub) / q_sub;
+            int32_t q_end   = (gqa * (sub + 1)) / q_sub;
+            int32_t n_q = q_end - q_start;
+            if (n_q <= 0) continue;
             int32_t g  = kh / hgs;
             int32_t lk = kh % hgs;
-            const float* q_ptr = q_rot_fp32 + static_cast<size_t>(qh) * d;
-            float* o_ptr       = out_fp32   + static_cast<size_t>(qh) * d;
-            if (!q8) {
-                sparse_gqa_attend_q_head_avx2(
-                    q_ptr, lk, hgs, cfg_.page_tokens, d,
-                    group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
-                    o_ptr
-                );
-            } else {
-                sparse_gqa_attend_q_head_q8_avx2_ex(
-                    q_ptr, lk, hgs, cfg_.page_tokens, d, 0.0f,
-                    group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
-                    nullptr, nullptr, 0, 0, 0, o_ptr
-                );
+            for (int32_t qi = 0; qi < n_q; ++qi) {
+                int32_t qh = kh * gqa + q_start + qi;
+                q_ptrs[qi] = q_rot_fp32 + static_cast<size_t>(qh) * d;
+                o_ptrs[qi] = out_fp32   + static_cast<size_t>(qh) * d;
             }
+            sparse_gqa_attend_group_avx2(
+                q_ptrs, o_ptrs, nullptr, n_q, qmode,
+                lk, hgs, cfg_.page_tokens, d, 0.0f,
+                group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
+                nullptr, nullptr, 0, 0
+            );
         }
     });
 
@@ -756,7 +773,7 @@ int MnemeKVEngine::step_batch_impl(
     const int32_t n_grp = cfg_.num_head_groups();
     const int32_t hgs  = cfg_.head_group_size;
     const int32_t gqa  = cfg_.gqa_group_size();
-    const bool q8      = cfg_.is_q8_kv();
+    const int32_t qmode = cfg_.kv_quant_mode;
     const size_t q_tok_stride  = static_cast<size_t>(n_qh) * d;
     const size_t kv_tok_stride = static_cast<size_t>(n_kv) * d;
 
@@ -853,10 +870,10 @@ int MnemeKVEngine::step_batch_impl(
                 update_auto_policy(layer, prior_complete);
                 int32_t bp = compute_budget_pages(prior_complete);
                 const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
-                quest_.select_pages_per_group(layer, prior_complete, q_last, bp, sel_pages);
+                quest_.select_pages_per_group(layer, prior_complete, q_last, bp, sel_pages, pool_.get());
                 if (n_tokens >= 16) {
                     std::vector<std::vector<int32_t>> sel_first;
-                    quest_.select_pages_per_group(layer, prior_complete, q_rot_fp32, bp, sel_first);
+                    quest_.select_pages_per_group(layer, prior_complete, q_rot_fp32, bp, sel_first, pool_.get());
                     for (int32_t g = 0; g < n_grp; ++g) {
                         int32_t cap = std::min(pools_[layer][g].ram_slots, bp);
                         std::vector<int32_t> merged;
@@ -878,7 +895,7 @@ int MnemeKVEngine::step_batch_impl(
                 }
             }
 
-            if (n_tokens == 1 && !use_dense) {
+            if (n_tokens <= 4 && !use_dense) {
                 last_selected_pages_[layer] = sel_pages;
             }
 
@@ -963,33 +980,78 @@ int MnemeKVEngine::step_batch_impl(
         }
     }
 
-    const int32_t total_jobs = n_tokens * n_qh;
-    pool_->parallel_for(total_jobs, [&](int32_t j0, int32_t j1) {
-        for (int32_t j = j0; j < j1; ++j) {
-            int32_t t  = j / n_qh;
-            int32_t qh = j % n_qh;
-            int32_t kh = qh / gqa;
-            int32_t g  = kh / hgs;
-            int32_t lk = kh % hgs;
-            const float* q_ptr = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
-            float* o_ptr       = out_fp32   + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
-            if (!q8) {
-                sparse_gqa_attend_q_head_avx2_ex(
-                    q_ptr, lk, hgs, pt, d, kq_scale,
+    const int32_t n_thr = pool_->size();
+    if (n_tokens <= 4) {
+        // Decode / MTP verify path: group all GQA Q-heads per KV-head (splitting only when n_tokens*n_kv < n_thr)
+        const int32_t base_jobs = n_tokens * n_kv;
+        const int32_t q_sub = (base_jobs < n_thr && gqa >= 4)
+                                  ? std::min<int32_t>(gqa / 2, (n_thr + base_jobs - 1) / base_jobs)
+                                  : 1;
+        const int32_t total_jobs = base_jobs * q_sub;
+        pool_->parallel_for(total_jobs, [&](int32_t j0, int32_t j1) {
+            const float* q_ptrs[32];
+            float*       o_ptrs[32];
+            int32_t      itoks[32];
+            for (int32_t j = j0; j < j1; ++j) {
+                int32_t sub = j % q_sub;
+                int32_t tk  = j / q_sub;
+                int32_t t   = tk / n_kv;
+                int32_t kh  = tk % n_kv;
+                int32_t q_start = (gqa * sub) / q_sub;
+                int32_t q_end   = (gqa * (sub + 1)) / q_sub;
+                int32_t n_q = q_end - q_start;
+                if (n_q <= 0) continue;
+                int32_t g  = kh / hgs;
+                int32_t lk = kh % hgs;
+                for (int32_t qi = 0; qi < n_q; ++qi) {
+                    int32_t qh = kh * gqa + q_start + qi;
+                    q_ptrs[qi] = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
+                    o_ptrs[qi] = out_fp32   + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
+                    itoks[qi]  = t + 1;
+                }
+                sparse_gqa_attend_group_avx2(
+                    q_ptrs, o_ptrs, itoks, n_q, qmode,
+                    lk, hgs, pt, d, kq_scale,
                     group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
-                    batch_k16_.data(), batch_v16_.data(), n_kv, kh, t + 1,
-                    o_ptr
-                );
-            } else {
-                sparse_gqa_attend_q_head_q8_avx2_ex(
-                    q_ptr, lk, hgs, pt, d, kq_scale,
-                    group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
-                    batch_k16_.data(), batch_v16_.data(), n_kv, kh, t + 1,
-                    o_ptr
+                    batch_k16_.data(), batch_v16_.data(), n_kv, kh
                 );
             }
-        }
-    });
+        });
+    } else {
+        // Prefill path: GQA + Token-Tiled (up to 32 Q-vectors per single KV pass -> ~28x-32x less DDR4 KV reads!)
+        const int32_t tb = std::max<int32_t>(1, std::min<int32_t>(8, std::min<int32_t>(n_tokens, 32 / std::max<int32_t>(1, gqa))));
+        const int32_t n_tiles = (n_tokens + tb - 1) / tb;
+        const int32_t total_jobs = n_tiles * n_kv;
+        pool_->parallel_for(total_jobs, [&](int32_t j0, int32_t j1) {
+            const float* q_ptrs[32];
+            float*       o_ptrs[32];
+            int32_t      itoks[32];
+            for (int32_t j = j0; j < j1; ++j) {
+                int32_t tile = j / n_kv;
+                int32_t kh   = j % n_kv;
+                int32_t t0   = tile * tb;
+                int32_t t1   = std::min(n_tokens, t0 + tb);
+                int32_t g    = kh / hgs;
+                int32_t lk   = kh % hgs;
+                int32_t n_q  = 0;
+                for (int32_t t = t0; t < t1; ++t) {
+                    for (int32_t q_off = 0; q_off < gqa; ++q_off) {
+                        int32_t qh = kh * gqa + q_off;
+                        q_ptrs[n_q] = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
+                        o_ptrs[n_q] = out_fp32   + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
+                        itoks[n_q]  = t + 1;
+                        n_q++;
+                    }
+                }
+                sparse_gqa_attend_group_avx2(
+                    q_ptrs, o_ptrs, itoks, n_q, qmode,
+                    lk, hgs, pt, d, kq_scale,
+                    group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
+                    batch_k16_.data(), batch_v16_.data(), n_kv, kh
+                );
+            }
+        });
+    }
 
     auto ta1 = std::chrono::steady_clock::now();
     stats_.total_attend_ms += std::chrono::duration<double, std::milli>(ta1 - ta0).count();
@@ -1007,7 +1069,8 @@ int MnemeKVEngine::step_batch_impl(
     }
 
     // 6. Auto exact-fallback cross-step async NVMe prefetch for layer+1 BEFORE returning to Layer L's FFN/MoE!
-    if (n_tokens == 1 && !use_dense && cfg_.enable_cross_step_prefetch && hybrid_nvme_ && layer + 1 < cfg_.num_layers) {
+    // Supports both single-token decode AND speculative MTP verify steps (1 <= n_tokens <= 4).
+    if (n_tokens <= 4 && !use_dense && cfg_.enable_cross_step_prefetch && hybrid_nvme_ && layer + 1 < cfg_.num_layers) {
         prefetch_next_cross_step(layer);
     }
 

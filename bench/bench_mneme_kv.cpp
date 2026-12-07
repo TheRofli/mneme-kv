@@ -77,15 +77,18 @@ static void bench_pure_ram_sparse_vs_dense() {
             sparse_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t1).count() / reps_s;
         };
 
-        double d_f16 = 0, s_f16 = 0, d_q8 = 0, s_q8 = 0;
+        double d_f16 = 0, s_f16 = 0, d_q8 = 0, s_q8 = 0, d_k8v4 = 0, s_k8v4 = 0;
         run_mode(MNEME_KV_QUANT_FP16, d_f16, s_f16);
         run_mode(MNEME_KV_QUANT_Q8_0, d_q8, s_q8);
+        run_mode(MNEME_KV_QUANT_K8V4, d_k8v4, s_k8v4);
 
         std::cout << std::fixed << std::setprecision(1)
                   << "  ctx=" << std::setw(5) << ctx
                   << " | FP16 Dense=" << std::setw(7) << d_f16 << " us, Sparse=" << std::setw(6) << s_f16 << " us (" << std::setprecision(2) << (d_f16 / s_f16) << "x)"
                   << std::setprecision(1)
-                  << " | Q8_0 (1.88x less RAM) Sparse=" << std::setw(6) << s_q8 << " us (" << std::setprecision(2) << (d_f16 / s_q8) << "x vs FP16 Dense)\n";
+                  << " | Q8_0 Sparse=" << std::setw(6) << s_q8 << " us (" << std::setprecision(2) << (d_f16 / s_q8) << "x)"
+                  << std::setprecision(1)
+                  << " | K8V4 Sparse=" << std::setw(6) << s_k8v4 << " us (" << std::setprecision(2) << (d_f16 / s_k8v4) << "x)\n";
     }
 }
 
@@ -93,7 +96,7 @@ static void bench_hybrid_20_80_nvme(const std::string& slab_path) {
     std::cout << "\n=== 2. HYBRID 20% RAM + 80% NVMe BENCHMARK (16K ctx, 8L, 64 KiB OVERLAPPED, FP16 vs Q8_0) ===\n";
     const int32_t LAYERS = 8, CTX = 16384;
 
-    for (int32_t qm : {MNEME_KV_QUANT_FP16, MNEME_KV_QUANT_Q8_0}) {
+    for (int32_t qm : {MNEME_KV_QUANT_FP16, MNEME_KV_QUANT_Q8_0, MNEME_KV_QUANT_K8V4}) {
         EngineConfig cfg;
         cfg.num_layers = LAYERS; cfg.num_q_heads = 28; cfg.num_kv_heads = 4;
         cfg.head_dim = 128; cfg.page_tokens = 32; cfg.max_seq_len = CTX + 128;
@@ -142,7 +145,7 @@ static void bench_hybrid_20_80_nvme(const std::string& slab_path) {
             auto st_a = eng.get_stats();
 
             std::cout << std::fixed << std::setprecision(2)
-                      << "  [" << (qm == MNEME_KV_QUANT_Q8_0 ? "Q8_0" : "FP16") << "] chunk=" << (cfg.chunk_disk_bytes() / 1024)
+                      << "  [" << (qm == MNEME_KV_QUANT_K8V4 ? "K8V4" : (qm == MNEME_KV_QUANT_Q8_0 ? "Q8_0" : "FP16")) << "] chunk=" << (cfg.chunk_disk_bytes() / 1024)
                       << "KiB | written=" << (st_w.ssd_bytes_written / (1024 * 1024)) << "MiB"
                       << " | CrossStep Async: " << async_ms << " ms/tok (8L, 24ms FFN)"
                       << " | RAM hit=" << (100.0 * st_a.ram_hits / std::max<uint64_t>(1, st_a.total_page_requests))

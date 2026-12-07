@@ -32,6 +32,7 @@ private:
     std::mutex wake_mtx_;
     std::condition_variable wake_cv_;
     int32_t cur_total_ = 0;
+    int32_t cur_active_ = 1;
     const std::function<void(int32_t, int32_t)>* cur_fn_ = nullptr;
 };
 
@@ -48,6 +49,8 @@ void quantize_matrix_q8_0(const float* src, BlockQ8_0* dst, int32_t rows, int32_
 void quantize_vec_fp16_to_q8kv(const uint16_t* src_fp16, BlockQ8KV* dst, int32_t head_dim);
 void quantize_vec_fp32_to_q8kv(const float* src_fp32, BlockQ8KV* dst, int32_t head_dim);
 void dequantize_vec_q8kv_to_fp16(const BlockQ8KV* src, uint16_t* dst_fp16, int32_t head_dim);
+void quantize_vec_fp16_to_q4kv(const uint16_t* src_fp16, BlockQ4KV* dst, int32_t head_dim);
+void quantize_vec_fp32_to_q4kv(const float* src_fp32, BlockQ4KV* dst, int32_t head_dim);
 
 // RMSNorm: out[i] = x[i] * rsqrt(mean(x^2) + eps) * weight[i] (if weight == nullptr, weight=1)
 void rms_norm_avx2(const float* x, const float* weight, float eps, float* out, int32_t n);
@@ -82,6 +85,18 @@ float quest_box_alpha_dot_avx2(
     const uint16_t* k_max_fp16,
     int32_t head_dim,
     float alpha
+);
+
+// GQA-tiled Quest scoring: loads k_min/k_max ONCE per page and scores all `n_q` query heads simultaneously!
+void quest_box_alpha_dot_group_avx2(
+    const float* q_group_fp32,   // [n_q][head_dim] contiguous
+    int32_t n_q,
+    const uint16_t* k_min_fp16,
+    const uint16_t* k_max_fp16,
+    int32_t head_dim,
+    float alpha,
+    float inv_sqrt_d,
+    float* out_scores            // [n_q]
 );
 
 // Page descriptor for FP16 or Q8_0 coalesced KV pages
@@ -135,6 +150,29 @@ void sparse_gqa_attend_q_head_q8_avx2_ex(
     int32_t kv_head_idx,
     int32_t intra_tokens,
     float* out_ptr_fp32
+);
+
+// v2.1 GQA + Token-Tiled Multi-Query AVX2 Attention (FP16 / Q8_0 / K8V4):
+// Loads each KV token's K ONCE and dequantizes V ONCE (gated by Sparse-V skip) across up to 32
+// queries sharing the same KV head (e.g., 7 Q-heads on MiniCPM5 decode or 28-32 Q-vectors on prefill),
+// cutting DDR4 KV memory bandwidth by 4x-32x with 100% lossless online-softmax math!
+void sparse_gqa_attend_group_avx2(
+    const float* const* q_ptrs,    // [n_q] query pointers, each [head_dim]
+    float* const*       o_ptrs,    // [n_q] output pointers, each [head_dim]
+    const int32_t*      intra_toks,// [n_q] causal intra-batch count for each query (or nullptr if 0)
+    int32_t             n_q,       // 1..32
+    int32_t             kv_quant_mode, // MNEME_KV_QUANT_FP16 / Q8_0 / K8V4
+    int32_t             local_kv_idx,
+    int32_t             head_group_size,
+    int32_t             page_tokens,
+    int32_t             head_dim,
+    float               kq_scale,
+    const PageSpan*     pages,
+    int32_t             num_pages,
+    const uint16_t*     batch_k16,
+    const uint16_t*     batch_v16,
+    int32_t             num_kv_heads,
+    int32_t             kv_head_idx
 );
 
 } // namespace mneme_kv

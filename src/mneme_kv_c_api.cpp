@@ -31,6 +31,8 @@ MNEME_KV_API void mneme_kv_default_config(mneme_kv_config_t* cfg) {
     cfg->enable_successor_cofetch   = 1;
     cfg->enable_cross_step_prefetch = 1;
     cfg->kv_quant_mode              = MNEME_KV_QUANT_FP16;
+    cfg->adaptive_top_p             = 0.0f;
+    cfg->min_budget_frac            = 0.04f;
 }
 
 MNEME_KV_API mneme_kv_handle_t* mneme_kv_create(const mneme_kv_config_t* cfg) {
