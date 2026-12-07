@@ -3,15 +3,14 @@
 All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`, `ibm-granite/granite-3.1-3b-a800m-instruct` MoE, `MiniCPM5-15B-A2.5B`, and hybrid DeltaNet+QSA `Qwen4-35B-A3B` inside `TheRofli/mnemonic v6.0–v6.1`) and real hardware (`AMD Ryzen 7 5800XT` 8C/16T Dual-Channel DDR4-3200 + `Samsung SSD 970 EVO Plus 1TB NVMe`, Windows 11, `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING`).
 
 > **Raw Provenance:**
-> - **v2.1 Live `4K / 16K / 32K` + `K8V4` + Score-Adaptive + `Qwen4` MTP + `18/18` RULER:** [`../experiments/v21_live_benchmarks/`](../experiments/v21_live_benchmarks/) (`v61_turbo_kv21_results.json`, `run_v61_turbo_kv21.py`).
-> - **v2.0 Live `llama.cpp` + `16K–32K` RULER JSONs & Scripts:** [`../experiments/v2_live_benchmarks/`](../experiments/v2_live_benchmarks/) (`phase_b2_live_kv_results.json`, `ruler_eval_results.json`, `run_phase_b2_live_kv.py`, `run_phase_b2_qwen4.py`, `run_ruler_eval.py`).
-> - **v1.0 Gate Studies (Qwen2.5-7B & Granite-3.1 MoE):** [`../experiments/raw_gate_studies/`](../experiments/raw_gate_studies/) (`kv_gate1_results.json`, `kv_moe_results.json`, `kv_pareto_svd_results.json`, `win_pareto_nvme_results.json`, `win_nvme_true_overlap.json`).
+> - **v2.1 Live `4K / 16K / 32K` + `K8V4` + Score-Adaptive + `Qwen4` MTP + `18/18` RULER:** [`benchmarks/v21_live_benchmarks.json`](benchmarks/v21_live_benchmarks.json)
+> - **v2.0 Live `llama.cpp` + `16K–32K` RULER JSONs:** [`benchmarks/v20_live_benchmarks.json`](benchmarks/v20_live_benchmarks.json), [`benchmarks/v20_ruler_eval.json`](benchmarks/v20_ruler_eval.json)
 
 ---
 
 ## 0. `mneme-kv v2.1` Upgrades: GQA+Token-Tiled AVX2, `K8V4`, Score-Adaptive Pruning & MTP
 
-Raw JSON: [`../experiments/v21_live_benchmarks/v61_turbo_kv21_results.json`](../experiments/v21_live_benchmarks/v61_turbo_kv21_results.json) (`4` KV threads on `MiniCPM5`, `4250M` MoE-SSD + `FR-Spec 65k` MTP on `Qwen4-35B`).
+Raw JSON: [`benchmarks/v21_live_benchmarks.json`](benchmarks/v21_live_benchmarks.json) (`4` KV threads on `MiniCPM5`, `4250M` MoE-SSD + `FR-Spec 65k` MTP on `Qwen4-35B`).
 
 ### 0.1 Live `llama.cpp` `4K / 16K / 32K` Throughput & Memory
 
@@ -143,7 +142,7 @@ Hybrid `20% RAM / 80% NVMe` (`16K` ctx, `8L`, `24 ms` FFN overlap):
 
 ## 5. `v1.0` Cross-Architecture Gate Studies (`Qwen2.5-7B` & `Granite-3.1-3B-A800M` MoE)
 
-*(Raw JSONs & scripts in [`../experiments/raw_gate_studies/`](../experiments/raw_gate_studies/).)*
+*(Historical `v1.0` validation on dense and MoE transformers.)*
 
 | Model | Mode (`B = 12.5%`) | Cosine `q̂_{L+1}` | Held-out PPL (`ΔPPL`) | NIAH (`24` tests) | RAM Hit (`20/80`) |
 |---|---|---:|---:|---:|---:|
