@@ -4,6 +4,12 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+#endif
 
 namespace mneme_kv {
 
@@ -19,12 +25,15 @@ SpinThreadPool::SpinThreadPool(int32_t num_threads) {
     n_threads_ = num_threads;
     for (int32_t t = 1; t < n_threads_; ++t) {
         workers_.emplace_back([this, t] {
+#ifdef _WIN32
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
             uint64_t my_gen = 0;
             while (true) {
                 int spins = 0;
                 while (gen_.load(std::memory_order_acquire) == my_gen) {
                     if (stop_.load(std::memory_order_relaxed)) return;
-                    if (++spins < 2000) {
+                    if (++spins < 250) {
                         _mm_pause();
                     } else {
                         std::unique_lock<std::mutex> lk(wake_mtx_);

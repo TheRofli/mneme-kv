@@ -222,6 +222,9 @@ bool NvmeAsyncStore::execute_read_batch_os(const std::vector<ReadReq>& reqs) {
 }
 
 void NvmeAsyncStore::worker_loop() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
     while (true) {
         std::vector<ReadReq> batch;
         {
