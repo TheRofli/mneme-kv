@@ -636,6 +636,170 @@ void quest_score_q8_pages_avx2(
     }
 }
 
+void quest_score_q8_page_list_avx2(
+    const BlockQ8_0* q_q7,
+    const float*     q_bias,
+    const BlockQ8_0* qabs_q8,
+    int32_t n_q,
+    int32_t nb,
+    const BlockQ8KV* k_mid_q8,
+    const BlockQ8KV* k_rad_q8,
+    const int32_t*   cand_pages,
+    int32_t          num_cands,
+    float* logits_out,
+    float* max_out
+) {
+    for (int32_t q = 0; q < n_q; ++q) {
+        max_out[q] = -std::numeric_limits<float>::infinity();
+    }
+    if (n_q <= 0 || num_cands <= 0 || nb <= 0 || !cand_pages) return;
+
+    const __m256i ones16 = _mm256_set1_epi16(1);
+    const __m256i v_x80  = _mm256_set1_epi8(static_cast<char>(0x80));
+    __m256i um_arr[16], kr_arr[16];
+    float   ms_arr[16], rs_arr[16];
+
+    for (int32_t ci = 0; ci < num_cands; ++ci) {
+        const int32_t p = cand_pages[ci];
+        const BlockQ8KV* mp = k_mid_q8 + static_cast<size_t>(p) * nb;
+        const BlockQ8KV* rp = k_rad_q8 + static_cast<size_t>(p) * nb;
+        if (ci + 2 < num_cands) {
+            const int32_t pn = cand_pages[ci + 2];
+            _mm_prefetch(reinterpret_cast<const char*>(k_mid_q8 + static_cast<size_t>(pn) * nb), _MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(k_rad_q8 + static_cast<size_t>(pn) * nb), _MM_HINT_T0);
+        }
+        for (int32_t b = 0; b < nb; ++b) {
+            um_arr[b] = _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(mp[b].qs)), v_x80);
+            ms_arr[b] = fp16_to_fp32_scalar(mp[b].scale_fp16);
+            kr_arr[b] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rp[b].qs));
+            rs_arr[b] = fp16_to_fp32_scalar(rp[b].scale_fp16);
+        }
+
+        int32_t q = 0;
+        for (; q + 4 <= n_q; q += 4) {
+            const BlockQ8_0* q0 = q_q7    + static_cast<size_t>(q + 0) * nb;
+            const BlockQ8_0* q1 = q_q7    + static_cast<size_t>(q + 1) * nb;
+            const BlockQ8_0* q2 = q_q7    + static_cast<size_t>(q + 2) * nb;
+            const BlockQ8_0* q3 = q_q7    + static_cast<size_t>(q + 3) * nb;
+            const float*     b0 = q_bias  + static_cast<size_t>(q + 0) * nb;
+            const float*     b1 = q_bias  + static_cast<size_t>(q + 1) * nb;
+            const float*     b2 = q_bias  + static_cast<size_t>(q + 2) * nb;
+            const float*     b3 = q_bias  + static_cast<size_t>(q + 3) * nb;
+            const BlockQ8_0* a0 = qabs_q8 + static_cast<size_t>(q + 0) * nb;
+            const BlockQ8_0* a1 = qabs_q8 + static_cast<size_t>(q + 1) * nb;
+            const BlockQ8_0* a2 = qabs_q8 + static_cast<size_t>(q + 2) * nb;
+            const BlockQ8_0* a3 = qabs_q8 + static_cast<size_t>(q + 3) * nb;
+
+            __m256 acc0 = _mm256_setzero_ps();
+            __m256 acc1 = _mm256_setzero_ps();
+            __m256 acc2 = _mm256_setzero_ps();
+            __m256 acc3 = _mm256_setzero_ps();
+            float  sub0 = 0.0f, sub1 = 0.0f, sub2 = 0.0f, sub3 = 0.0f;
+
+            for (int32_t b = 0; b < nb; ++b) {
+                const __m256i um = um_arr[b];
+                const __m256i kr = kr_arr[b];
+                const float   ms = ms_arr[b];
+                const float   rs = rs_arr[b];
+
+                sub0 += ms * b0[b];
+                sub1 += ms * b1[b];
+                sub2 += ms * b2[b];
+                sub3 += ms * b3[b];
+
+                {
+                    __m256i pm = _mm256_madd_epi16(_mm256_maddubs_epi16(um, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q0[b].qs))), ones16);
+                    acc0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pm), _mm256_set1_ps(ms * q0[b].scale), acc0);
+                    __m256i pr = _mm256_madd_epi16(_mm256_maddubs_epi16(kr, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a0[b].qs))), ones16);
+                    acc0 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pr), _mm256_set1_ps(rs * a0[b].scale), acc0);
+                }
+                {
+                    __m256i pm = _mm256_madd_epi16(_mm256_maddubs_epi16(um, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q1[b].qs))), ones16);
+                    acc1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pm), _mm256_set1_ps(ms * q1[b].scale), acc1);
+                    __m256i pr = _mm256_madd_epi16(_mm256_maddubs_epi16(kr, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a1[b].qs))), ones16);
+                    acc1 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pr), _mm256_set1_ps(rs * a1[b].scale), acc1);
+                }
+                {
+                    __m256i pm = _mm256_madd_epi16(_mm256_maddubs_epi16(um, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q2[b].qs))), ones16);
+                    acc2 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pm), _mm256_set1_ps(ms * q2[b].scale), acc2);
+                    __m256i pr = _mm256_madd_epi16(_mm256_maddubs_epi16(kr, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a2[b].qs))), ones16);
+                    acc2 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pr), _mm256_set1_ps(rs * a2[b].scale), acc2);
+                }
+                {
+                    __m256i pm = _mm256_madd_epi16(_mm256_maddubs_epi16(um, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(q3[b].qs))), ones16);
+                    acc3 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pm), _mm256_set1_ps(ms * q3[b].scale), acc3);
+                    __m256i pr = _mm256_madd_epi16(_mm256_maddubs_epi16(kr, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a3[b].qs))), ones16);
+                    acc3 = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pr), _mm256_set1_ps(rs * a3[b].scale), acc3);
+                }
+            }
+
+            alignas(16) float sc[4];
+            __m128 vsub = _mm_set_ps(sub3, sub2, sub1, sub0);
+            _mm_store_ps(sc, _mm_sub_ps(hsum256x4(acc0, acc1, acc2, acc3), vsub));
+            for (int k = 0; k < 4; ++k) {
+                float u = sc[k];
+                logits_out[static_cast<size_t>(q + k) * num_cands + ci] = u;
+                if (u > max_out[q + k]) max_out[q + k] = u;
+            }
+        }
+        for (; q < n_q; ++q) {
+            const BlockQ8_0* qb = q_q7    + static_cast<size_t>(q) * nb;
+            const float*     bb = q_bias  + static_cast<size_t>(q) * nb;
+            const BlockQ8_0* ab = qabs_q8 + static_cast<size_t>(q) * nb;
+            __m256 acc = _mm256_setzero_ps();
+            float sub  = 0.0f;
+            for (int32_t b = 0; b < nb; ++b) {
+                sub += ms_arr[b] * bb[b];
+                __m256i pm = _mm256_madd_epi16(_mm256_maddubs_epi16(um_arr[b], _mm256_loadu_si256(reinterpret_cast<const __m256i*>(qb[b].qs))), ones16);
+                acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pm), _mm256_set1_ps(ms_arr[b] * qb[b].scale), acc);
+                __m256i pr = _mm256_madd_epi16(_mm256_maddubs_epi16(kr_arr[b], _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ab[b].qs))), ones16);
+                acc = _mm256_fmadd_ps(_mm256_cvtepi32_ps(pr), _mm256_set1_ps(rs_arr[b] * ab[b].scale), acc);
+            }
+            float u = hsum256(acc) - sub;
+            logits_out[static_cast<size_t>(q) * num_cands + ci] = u;
+            if (u > max_out[q]) max_out[q] = u;
+        }
+    }
+}
+
+float query_cosine_similarity_avx2(
+    const float* q_cur,
+    const float* q_prev,
+    int32_t num_q_heads,
+    int32_t head_dim
+) {
+    if (!q_cur || !q_prev || num_q_heads <= 0 || head_dim <= 0) return 0.0f;
+    float cos_sum = 0.0f;
+    for (int32_t h = 0; h < num_q_heads; ++h) {
+        const float* a = q_cur  + static_cast<size_t>(h) * head_dim;
+        const float* b = q_prev + static_cast<size_t>(h) * head_dim;
+        __m256 v_dot = _mm256_setzero_ps();
+        __m256 v_na  = _mm256_setzero_ps();
+        __m256 v_nb  = _mm256_setzero_ps();
+        int32_t i = 0;
+        for (; i + 8 <= head_dim; i += 8) {
+            __m256 va = _mm256_loadu_ps(a + i);
+            __m256 vb = _mm256_loadu_ps(b + i);
+            v_dot = _mm256_fmadd_ps(va, vb, v_dot);
+            v_na  = _mm256_fmadd_ps(va, va, v_na);
+            v_nb  = _mm256_fmadd_ps(vb, vb, v_nb);
+        }
+        float dot = hsum256(v_dot);
+        float na  = hsum256(v_na);
+        float nb  = hsum256(v_nb);
+        for (; i < head_dim; ++i) {
+            dot += a[i] * b[i];
+            na  += a[i] * a[i];
+            nb  += b[i] * b[i];
+        }
+        float denom = std::sqrt(na * nb);
+        if (denom > 1e-12f) {
+            cos_sum += dot / denom;
+        }
+    }
+    return cos_sum / static_cast<float>(num_q_heads);
+}
+
 void quest_softmax_accum_avx2(
     const float* logits,
     const float* max_ls,
@@ -1360,7 +1524,8 @@ void sparse_gqa_attend_group_avx2(
     const uint16_t*     batch_k16,
     const uint16_t*     batch_v16,
     int32_t             num_kv_heads,
-    int32_t             kv_head_idx
+    int32_t             kv_head_idx,
+    const float*        sinks_q
 ) {
     if (n_q <= 0) return;
     constexpr int32_t MAX_GQ = 32;
@@ -1390,8 +1555,13 @@ void sparse_gqa_attend_group_avx2(
     alignas(16) float qb_col4[MAX_GQ / 4][4][4];
     for (int32_t q = 0; q < n_q; ++q) {
         std::memset(o_ptrs[q], 0, static_cast<size_t>(head_dim) * sizeof(float));
-        m[q] = -std::numeric_limits<float>::infinity();
-        l[q] = 0.0f;
+        if (sinks_q != nullptr) {
+            m[q] = sinks_q[q];
+            l[q] = 1.0f;
+        } else {
+            m[q] = -std::numeric_limits<float>::infinity();
+            l[q] = 0.0f;
+        }
         if (use_q8k) {
             quantize_row_q7_bias_scaled(q_ptrs[q], q8_all + static_cast<size_t>(q) * nb, q_bias_all + static_cast<size_t>(q) * nb, head_dim, scale_f);
         }

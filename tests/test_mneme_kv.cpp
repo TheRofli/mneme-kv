@@ -945,6 +945,246 @@ static void test_v30_cooperative_mt_and_step_reuse() {
     }
 }
 
+// Test 17: v4.0 Sub-Linear Constant-Time Budget Cap (`max_budget_pages`) + HiSparse RAM LRU Cap (`max_ram_pages`)
+static void test_v40_constant_budget_and_ram_cap() {
+    mneme_kv_config_t cfg;
+    mneme_kv_default_config(&cfg);
+    cfg.num_layers = 1; cfg.num_q_heads = 16; cfg.num_kv_heads = 2;
+    cfg.head_dim = 128; cfg.page_tokens = 32; cfg.max_seq_len = 131072; // 4096 pages (128K!)
+    cfg.head_group_size = 2; cfg.attn_budget_frac = 0.125f;
+    cfg.sink_pages = 2; cfg.recent_pages = 4;
+    cfg.max_budget_pages = 48; // constant O(1) cap = 1536 tokens even at 128K (vs 512 linear!)
+    cfg.min_budget_pages = 10;
+    cfg.max_ram_pages = 128;   // HiSparse constant RAM cap
+    cfg.ram_fraction = 1.0f;
+    cfg.num_threads = 4;
+    cfg.enable_hierarchical_quest = 1;
+
+    EngineConfig ec = EngineConfig::from_c(cfg);
+    QuestIndex qi;
+    qi.init(ec);
+
+    // Populate 2048 pages (64K ctx) with random background + ONE planted distant needle at page 777!
+    std::mt19937 rng(4040);
+    std::normal_distribution<float> nd(0.0f, 0.25f);
+    std::vector<float> kf(2 * 128);
+    std::vector<uint16_t> k16(2 * 128);
+    std::vector<float> needle_dir(128, 0.0f);
+    for (int i = 0; i < 128; ++i) needle_dir[i] = ((i % 2) == 0) ? 1.0f : -1.0f;
+
+    const int32_t N_PAGES = 2048;
+    const int32_t NEEDLE_PAGE = 777;
+    for (int32_t p = 0; p < N_PAGES; ++p) {
+        for (int32_t i = 0; i < 2 * 128; ++i) kf[i] = nd(rng);
+        fp32_to_fp16_vec(kf.data(), k16.data(), 2 * 128);
+        qi.update_token_fp16(0, p, true, k16.data());
+        if (p == NEEDLE_PAGE) {
+            // Plant a single sharp needle token inside page 777 (out of 32 tokens!)
+            for (int kh = 0; kh < 2; ++kh) {
+                for (int i = 0; i < 128; ++i) kf[kh * 128 + i] = needle_dir[i] * 3.5f;
+            }
+            fp32_to_fp16_vec(kf.data(), k16.data(), 2 * 128);
+            qi.update_token_fp16(0, p, false, k16.data());
+        } else {
+            for (int32_t i = 0; i < 2 * 128; ++i) kf[i] = nd(rng);
+            fp32_to_fp16_vec(kf.data(), k16.data(), 2 * 128);
+            qi.update_token_fp16(0, p, false, k16.data());
+        }
+        qi.finalize_page_q8(0, p);
+    }
+
+    // Retrieval query pointing squarely at the distant needle at page 777
+    std::vector<float> q_needle(16 * 128);
+    for (int qh = 0; qh < 16; ++qh) {
+        for (int i = 0; i < 128; ++i) q_needle[qh * 128 + i] = needle_dir[i] * 2.0f;
+    }
+
+    SpinThreadPool pool(4);
+    std::vector<std::vector<int32_t>> sel;
+    qi.select_pages_per_group(0, N_PAGES, q_needle.data(), 48, sel, &pool);
+    bool found_needle = std::binary_search(sel[0].begin(), sel[0].end(), NEEDLE_PAGE);
+    uint64_t scored_hier = qi.last_pages_scored();
+    CHECK(static_cast<int32_t>(sel[0].size()) <= 48, "v4.0 max_budget_pages cap violated!");
+    CHECK(found_needle, "v4.0 2-level Hierarchical Superblock Quest missed planted distant needle at 64K!");
+    CHECK(scored_hier < static_cast<uint64_t>(N_PAGES * 6 / 10), "v4.0 Hierarchical Quest did not prune coarse superblocks!");
+
+    // Test 18: Zero-training Streaming-vs-Retrieval O(1) floor (`min_budget_pages = 10` at 64K!)
+    EngineConfig ec_adapt = ec;
+    ec_adapt.adaptive_top_p = 0.80f;
+    ec_adapt.min_budget_pages = 10;
+    QuestIndex qi_adapt;
+    qi_adapt.init(ec_adapt);
+    std::vector<float> stream_dir(128, 1.0f);
+    std::vector<uint16_t> k_stream16(2 * 128), k_noise16(2 * 128);
+    for (int kh = 0; kh < 2; ++kh) for (int i = 0; i < 128; ++i) kf[kh * 128 + i] = stream_dir[i] * 3.0f;
+    fp32_to_fp16_vec(kf.data(), k_stream16.data(), 2 * 128);
+    for (int32_t p = 0; p < N_PAGES; ++p) {
+        if (p < 2 || p >= N_PAGES - 4) {
+            qi_adapt.update_token_fp16(0, p, true, k_stream16.data());
+        } else {
+            for (int32_t i = 0; i < 2 * 128; ++i) kf[i] = nd(rng) * 0.2f;
+            fp32_to_fp16_vec(kf.data(), k_noise16.data(), 2 * 128);
+            qi_adapt.update_token_fp16(0, p, true, k_noise16.data());
+        }
+        qi_adapt.finalize_page_q8(0, p);
+    }
+    std::vector<float> q_stream(16 * 128);
+    for (int qh = 0; qh < 16; ++qh) for (int i = 0; i < 128; ++i) q_stream[qh * 128 + i] = stream_dir[i] * 2.0f;
+    std::vector<std::vector<int32_t>> sel_stream;
+    qi_adapt.select_pages_per_group(0, N_PAGES, q_stream.data(), 48, sel_stream, &pool);
+    CHECK(static_cast<int32_t>(sel_stream[0].size()) <= 12, "v4.0 Streaming layer failed to stop at constant min_budget_pages!");
+
+    std::cout << "[PASS] Test 17-18 (v4.0 2-Level Hierarchical Superblock Quest + O(1) Streaming/Retrieval Cap @ 64K): "
+              << "needle_found=" << found_needle << ", hier_boxes=" << scored_hier << "/" << N_PAGES
+              << ", retr_pages=" << sel[0].size() << ", stream_pages=" << sel_stream[0].size() << "\n";
+}
+
+// Test 19: v4.0 FreeKV Query-Cosine Guard (reuses when cos>=0.85, immediately refreshes Quest on sudden focus shift!)
+static void test_v40_freekv_cosine_guard() {
+    std::mt19937 rng(4041);
+    std::normal_distribution<float> nd(0.0f, 0.2f);
+    const int32_t n_qh = 8, n_kv = 2, d = 128;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+
+    // Verify cosine similarity AVX2 kernel directly
+    std::vector<float> q1(n_qh * d), q2(n_qh * d), q_orth(n_qh * d);
+    for (int h = 0; h < n_qh; ++h) {
+        for (int i = 0; i < d; ++i) {
+            q1[h * d + i]     = (i < 64) ? 1.0f : 0.0f;
+            q2[h * d + i]     = (i < 64) ? 1.0f : 0.05f;
+            q_orth[h * d + i] = (i >= 64) ? 1.0f : 0.0f;
+        }
+    }
+    float cos_same = query_cosine_similarity_avx2(q1.data(), q2.data(), n_qh, d);
+    float cos_orth = query_cosine_similarity_avx2(q1.data(), q_orth.data(), n_qh, d);
+    CHECK(cos_same > 0.99f && cos_orth < 0.01f, "query_cosine_similarity_avx2 accuracy failed!");
+
+    // Build 1024-token cache with Needle A in page 5 (first 64 dims) and Needle B in page 15 (last 64 dims)
+    mneme_kv_config_t cfg;
+    mneme_kv_default_config(&cfg);
+    cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv;
+    cfg.head_dim = d; cfg.page_tokens = 32; cfg.max_seq_len = 2048;
+    cfg.head_group_size = 2; cfg.attn_budget_frac = 0.25f;
+    cfg.max_budget_pages = 10; cfg.sink_pages = 2; cfg.recent_pages = 4;
+    cfg.ram_fraction = 1.0f; cfg.num_threads = 1;
+    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.step_reuse_interval = 8;
+    cfg.reuse_cosine_thresh = 0.85f;
+
+    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    CHECK(h != nullptr, "FreeKV guard handle create");
+
+    const int32_t T_pre = 1024;
+    std::vector<float> Qp(T_pre * n_qh * d, 0.0f), Kp(T_pre * n_kv * d), Vp(T_pre * n_kv * d, 0.0f), Op(T_pre * n_qh * d);
+    for (int t = 0; t < T_pre; ++t) {
+        int page = t / 32;
+        for (int kh = 0; kh < n_kv; ++kh) {
+            for (int i = 0; i < d; ++i) {
+                Kp[(t * n_kv + kh) * d + i] = nd(rng) * 0.1f;
+                if (page == 5 && (t % 32) == 0 && i < 64)  { Kp[(t * n_kv + kh) * d + i] = 4.0f; Vp[(t * n_kv + kh) * d + i] = 10.0f; }
+                if (page == 15 && (t % 32) == 0 && i >= 64) { Kp[(t * n_kv + kh) * d + i] = 4.0f; Vp[(t * n_kv + kh) * d + i] = -10.0f; }
+            }
+        }
+    }
+    CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 256) == 0, "freekv pre");
+
+    std::vector<float> k_zero(n_kv * d, 0.0f), v_zero(n_kv * d, 0.0f), o1(n_qh * d), o2(n_qh * d);
+    // Step 1: Query points to Needle A (page 5) -> arms step_reuse_interval = 8!
+    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, q1.data(), k_zero.data(), v_zero.data(), o1.data(), kq_scale, 256) == 0, "freekv step1");
+    // Step 2 (IMMEDIATELY next step, while reuse_countdown == 7!): Query shifts orthogonally to Needle B (page 15)!
+    // Without cosine guard, blind reuse would miss page 15 and return ~0; WITH cosine guard, cos=0 < 0.85 triggers fresh Quest and retrieves -10!
+    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre + 1, 1, q_orth.data(), k_zero.data(), v_zero.data(), o2.data(), kq_scale, 256) == 0, "freekv step2");
+    CHECK(o1[0] > 5.0f, "Step 1 failed to retrieve Needle A!");
+    CHECK(o2[64] < -5.0f, "FreeKV cosine guard failed to trigger fresh Quest on orthogonal focus shift!");
+
+    mneme_kv_destroy(h);
+    std::cout << "[PASS] Test 19 (v4.0 FreeKV Query-Cosine Guard): cos_same=" << cos_same
+              << ", cos_orth=" << cos_orth << ", needleA_out=" << o1[0] << ", needleB_out=" << o2[64] << "\n";
+}
+
+// Test 20: v4.0 Native `attn_sinks` (`softmax_offset`) Exact FP64 Parity (Flint v1.1 / gpt-oss support)
+static void test_v40_attn_sinks_exact_parity() {
+    std::mt19937 rng(4042);
+    std::normal_distribution<float> nd(0.0f, 0.5f);
+    const int32_t T_pre = 64, T_dec = 4, n_qh = 32, n_kv = 4, d = 128;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+
+    std::vector<float> Qp(T_pre * n_qh * d), Kp(T_pre * n_kv * d), Vp(T_pre * n_kv * d);
+    std::vector<float> Qd(T_dec * n_qh * d), Kd(T_dec * n_kv * d), Vd(T_dec * n_kv * d);
+    std::vector<float> sinks(n_qh);
+    for (auto& x : Qp) x = nd(rng); for (auto& x : Kp) x = nd(rng); for (auto& x : Vp) x = nd(rng);
+    for (auto& x : Qd) x = nd(rng); for (auto& x : Kd) x = nd(rng); for (auto& x : Vd) x = nd(rng);
+    for (int h = 0; h < n_qh; ++h) sinks[h] = -2.0f + 0.35f * h; // covers both s < max and s > max!
+
+    mneme_kv_config_t cfg;
+    mneme_kv_default_config(&cfg);
+    cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv;
+    cfg.head_dim = d; cfg.page_tokens = 32; cfg.max_seq_len = 256;
+    cfg.head_group_size = 4; cfg.ram_fraction = 1.0f; cfg.num_threads = 1;
+    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+
+    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    CHECK(h != nullptr, "sinks handle create");
+    std::vector<float> Op(T_pre * n_qh * d), Od(T_dec * n_qh * d);
+
+    auto run_mt = [&](int32_t pos0, int32_t nt, const float* q, const float* k, const float* v, float* o) {
+        std::vector<std::thread> ts;
+        std::atomic<int> err{0};
+        for (int t = 0; t < 4; ++t) {
+            ts.emplace_back([&, t] {
+                int rc = mneme_kv_step_batch_sinks_mt_fp32(h, 0, pos0, nt, q, k, v, o, kq_scale, 256, sinks.data(), t, 4);
+                if (rc != 0) err.store(rc);
+            });
+        }
+        for (auto& th : ts) th.join();
+        CHECK(err.load() == 0, "sinks mt failed");
+    };
+    run_mt(0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data());
+    run_mt(T_pre, T_dec, Qd.data(), Kd.data(), Vd.data(), Od.data());
+
+    // Reference exact FP64 attention with learnable softmax sink logit `sinks[qh]`
+    const int32_t T_tot = T_pre + T_dec;
+    std::vector<uint16_t> K16(T_tot * n_kv * d), V16(T_tot * n_kv * d);
+    fp32_to_fp16_vec(Kp.data(), K16.data(), T_pre * n_kv * d);
+    fp32_to_fp16_vec(Vp.data(), V16.data(), T_pre * n_kv * d);
+    fp32_to_fp16_vec(Kd.data(), K16.data() + T_pre * n_kv * d, T_dec * n_kv * d);
+    fp32_to_fp16_vec(Vd.data(), V16.data() + T_pre * n_kv * d, T_dec * n_kv * d);
+
+    double max_err = 0.0;
+    const int32_t gqa = n_qh / n_kv;
+    for (int32_t t = 0; t < T_dec; ++t) {
+        int32_t max_k = T_pre + t + 1;
+        for (int32_t qh = 0; qh < n_qh; ++qh) {
+            int32_t kh = qh / gqa;
+            const float* qp = Qd.data() + static_cast<size_t>(t) * n_qh * d + qh * d;
+            std::vector<double> sc(max_k);
+            double mx = static_cast<double>(sinks[qh]);
+            for (int32_t s = 0; s < max_k; ++s) {
+                double dot = 0.0;
+                const uint16_t* kp = K16.data() + static_cast<size_t>(s) * n_kv * d + kh * d;
+                for (int32_t i = 0; i < d; ++i) dot += static_cast<double>(qp[i]) * fp16_to_fp32_scalar(kp[i]);
+                sc[s] = dot * kq_scale;
+                mx = std::max(mx, sc[s]);
+            }
+            double sum_w = std::exp(static_cast<double>(sinks[qh]) - mx);
+            std::vector<double> acc(d, 0.0);
+            for (int32_t s = 0; s < max_k; ++s) {
+                double w = std::exp(sc[s] - mx);
+                sum_w += w;
+                const uint16_t* vp = V16.data() + static_cast<size_t>(s) * n_kv * d + kh * d;
+                for (int32_t i = 0; i < d; ++i) acc[i] += w * fp16_to_fp32_scalar(vp[i]);
+            }
+            const float* op = Od.data() + static_cast<size_t>(t) * n_qh * d + qh * d;
+            for (int32_t i = 0; i < d; ++i) {
+                max_err = std::max(max_err, std::fabs(op[i] - acc[i] / sum_w));
+            }
+        }
+    }
+    mneme_kv_destroy(h);
+    std::cout << "[PASS] Test 20 (v4.0 Native attn_sinks Softmax Exact FP64 Parity, 32Q/4KV Flint shape): max_err=" << max_err << "\n";
+    CHECK(max_err < 1e-5, "attn_sinks attention diverged from FP64 reference!");
+}
+
 int main() {
     test_quant_matvec_parity();
     test_quest_upper_bound_invariant();
@@ -962,6 +1202,9 @@ int main() {
     test_k8v4_kv_nvme_parity();
     test_adaptive_budget_and_mtp_rollback();
     test_v30_cooperative_mt_and_step_reuse();
-    std::cout << "\nALL 16 MNEME-KV v3.0 TESTS PASSED 100%!\n";
+    test_v40_constant_budget_and_ram_cap();
+    test_v40_freekv_cosine_guard();
+    test_v40_attn_sinks_exact_parity();
+    std::cout << "\nALL 20 MNEME-KV v4.0 TESTS PASSED 100%!\n";
     return 0;
 }

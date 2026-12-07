@@ -43,6 +43,11 @@ class MnemeKVConfig(ctypes.Structure):
         ("adaptive_top_p", ctypes.c_float),
         ("min_budget_frac", ctypes.c_float),
         ("step_reuse_interval", ctypes.c_int32),
+        ("max_budget_pages", ctypes.c_int32),
+        ("min_budget_pages", ctypes.c_int32),
+        ("max_ram_pages", ctypes.c_int32),
+        ("enable_hierarchical_quest", ctypes.c_int32),
+        ("reuse_cosine_thresh", ctypes.c_float),
     ]
 
 
@@ -130,6 +135,11 @@ class MnemeKVCache:
         kv_quant_mode=QUANT_K8V4,
         adaptive_top_p=0.0,
         step_reuse_interval=1,
+        max_budget_pages=0,
+        min_budget_pages=0,
+        max_ram_pages=0,
+        enable_hierarchical_quest=1,
+        reuse_cosine_thresh=0.0,
         dll_path=None,
     ):
         self._lib = _load_dll(dll_path)
@@ -148,6 +158,11 @@ class MnemeKVCache:
         self.cfg.kv_quant_mode = kv_quant_mode
         self.cfg.adaptive_top_p = adaptive_top_p
         self.cfg.step_reuse_interval = step_reuse_interval
+        self.cfg.max_budget_pages = max_budget_pages
+        self.cfg.min_budget_pages = min_budget_pages
+        self.cfg.max_ram_pages = max_ram_pages
+        self.cfg.enable_hierarchical_quest = int(enable_hierarchical_quest)
+        self.cfg.reuse_cosine_thresh = reuse_cosine_thresh
         self._slab_bytes = nvme_slab_path.encode("utf-8") if nvme_slab_path else None
         self.cfg.nvme_slab_path = self._slab_bytes
 

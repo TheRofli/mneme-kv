@@ -126,6 +126,30 @@ void quest_score_q8_pages_avx2(
     float* max_out               // [n_q]
 );
 
+// v4.0 Stage-2 Fine Scorer: scores `n_q` pre-quantized Q-heads against ONLY the `num_cands`
+// candidate page IDs (`cand_pages[0..num_cands-1]`) selected by Level-1 Superblock filtering!
+void quest_score_q8_page_list_avx2(
+    const BlockQ8_0* q_q7,
+    const float*     q_bias,
+    const BlockQ8_0* qabs_q8,
+    int32_t n_q,
+    int32_t nb,
+    const BlockQ8KV* k_mid_q8,
+    const BlockQ8KV* k_rad_q8,
+    const int32_t*   cand_pages, // [num_cands] page indices in [0..max_p-1]
+    int32_t          num_cands,
+    float* logits_out,           // [n_q * num_cands]
+    float* max_out               // [n_q]
+);
+
+// v4.0 Fast AVX2 average per-head query cosine similarity (for FreeKV reuse guard, ~0.3 us)
+float query_cosine_similarity_avx2(
+    const float* q_cur,
+    const float* q_prev,
+    int32_t num_q_heads,
+    int32_t head_dim
+);
+
 // 8-wide AVX2 minimax polynomial softmax over `logits[n_q][num_pages]` accumulated into `dst_scores[num_pages]`
 void quest_softmax_accum_avx2(
     const float* logits,         // [n_q * num_pages]
@@ -208,7 +232,8 @@ void sparse_gqa_attend_group_avx2(
     const uint16_t*     batch_k16,
     const uint16_t*     batch_v16,
     int32_t             num_kv_heads,
-    int32_t             kv_head_idx
+    int32_t             kv_head_idx,
+    const float*        sinks_q = nullptr // v4.0 optional per-query learnable softmax sink logit [n_q]
 );
 
 } // namespace mneme_kv

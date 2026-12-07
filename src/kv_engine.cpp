@@ -70,6 +70,9 @@ MnemeKVEngine::MnemeKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
     if (hybrid_nvme_) {
         int32_t pinned_min = cfg_.sink_pages + cfg_.recent_pages + 2;
         int32_t desired = static_cast<int32_t>(std::lround(max_p * cfg_.ram_fraction));
+        if (cfg_.max_ram_pages > 0) {
+            desired = std::min(desired, cfg_.max_ram_pages);
+        }
         ram_slots = std::clamp(desired, pinned_min, max_p);
     }
 
@@ -85,6 +88,8 @@ MnemeKVEngine::MnemeKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
     last_selected_pages_.assign(cfg_.num_layers, std::vector<std::vector<int32_t>>(n_grp));
     reuse_countdown_.assign(cfg_.num_layers, 0);
     last_quest_prior_complete_.assign(cfg_.num_layers, -1);
+    last_quest_q_.assign(cfg_.num_layers, std::vector<float>(static_cast<size_t>(cfg_.hidden_size()), 0.0f));
+    last_quest_q_valid_.assign(cfg_.num_layers, 0);
 
     for (int32_t L = 0; L < cfg_.num_layers; ++L) {
         pools_[L].resize(n_grp);
@@ -151,6 +156,7 @@ void MnemeKVEngine::reset() {
     std::fill(seq_len_.begin(), seq_len_.end(), 0);
     std::fill(reuse_countdown_.begin(), reuse_countdown_.end(), 0);
     std::fill(last_quest_prior_complete_.begin(), last_quest_prior_complete_.end(), -1);
+    std::fill(last_quest_q_valid_.begin(), last_quest_q_valid_.end(), uint8_t{0});
     for (int32_t L = 0; L < cfg_.num_layers; ++L) {
         for (int32_t g = 0; g < cfg_.num_head_groups(); ++g) {
             pools_[L][g].cache.reset();
@@ -201,6 +207,7 @@ int MnemeKVEngine::truncate_layer(int32_t layer, int32_t new_seq_len) {
     }
     reuse_countdown_[layer] = 0;
     last_quest_prior_complete_[layer] = -1;
+    last_quest_q_valid_[layer] = 0;
 
     if (new_seq_len == 0) {
         quest_.invalidate_from(layer, 0);
@@ -303,8 +310,11 @@ int MnemeKVEngine::truncate_layer(int32_t layer, int32_t new_seq_len) {
 }
 
 int32_t MnemeKVEngine::compute_budget_pages(int32_t num_complete_pages) const {
-    int32_t min_p = cfg_.sink_pages + cfg_.recent_pages + 1;
+    int32_t min_p = cfg_.sink_pages + cfg_.recent_pages + 2;
     int32_t b = static_cast<int32_t>(std::lround(num_complete_pages * cfg_.attn_budget_frac));
+    if (cfg_.max_budget_pages > 0) {
+        b = std::min(b, cfg_.max_budget_pages);
+    }
     return std::max(min_p, b);
 }
 
@@ -788,7 +798,7 @@ int MnemeKVEngine::step_batch_mt_fp32(
     int32_t ith,
     int32_t nth
 ) {
-    return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, nullptr, 0, ith, nth);
+    return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, nullptr, 0, nullptr, ith, nth);
 }
 
 int MnemeKVEngine::step_batch_qsa_mt_fp32(
@@ -806,7 +816,24 @@ int MnemeKVEngine::step_batch_qsa_mt_fp32(
     int32_t ith,
     int32_t nth
 ) {
-    return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok, ith, nth);
+    return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok, nullptr, ith, nth);
+}
+
+int MnemeKVEngine::step_batch_sinks_mt_fp32(
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    const float* attn_sinks_fp32,
+    int32_t ith,
+    int32_t nth
+) {
+    return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, nullptr, 0, attn_sinks_fp32, ith, nth);
 }
 
 void MnemeKVEngine::build_peak_first_spans(
@@ -869,6 +896,7 @@ void MnemeKVEngine::run_attend_worker(
     float* out_fp32,
     float kq_scale,
     const std::vector<std::vector<PageSpan>>& group_spans,
+    const float* attn_sinks_fp32,
     int32_t ith,
     int32_t nth
 ) const {
@@ -885,6 +913,7 @@ void MnemeKVEngine::run_attend_worker(
     const float* q_ptrs[32];
     float*       o_ptrs[32];
     int32_t      itoks[32];
+    float        sinks_local[32];
 
     if (n_tokens <= 4) {
         const int32_t base_jobs = n_tokens * n_kv;
@@ -916,12 +945,14 @@ void MnemeKVEngine::run_attend_worker(
                 q_ptrs[qi] = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
                 o_ptrs[qi] = out_fp32   + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
                 itoks[qi]  = t + 1;
+                if (attn_sinks_fp32) sinks_local[qi] = attn_sinks_fp32[qh];
             }
             sparse_gqa_attend_group_avx2(
                 q_ptrs, o_ptrs, itoks, n_q, qmode,
                 lk, hgs, pt, d, kq_scale,
                 group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
-                batch_k16_.data(), batch_v16_.data(), n_kv, kh
+                batch_k16_.data(), batch_v16_.data(), n_kv, kh,
+                attn_sinks_fp32 ? sinks_local : nullptr
             );
         }
     } else {
@@ -944,6 +975,7 @@ void MnemeKVEngine::run_attend_worker(
                     q_ptrs[n_q] = q_rot_fp32 + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
                     o_ptrs[n_q] = out_fp32   + static_cast<size_t>(t) * q_tok_stride + static_cast<size_t>(qh) * d;
                     itoks[n_q]  = t + 1;
+                    if (attn_sinks_fp32) sinks_local[n_q] = attn_sinks_fp32[qh];
                     n_q++;
                 }
             }
@@ -951,7 +983,8 @@ void MnemeKVEngine::run_attend_worker(
                 q_ptrs, o_ptrs, itoks, n_q, qmode,
                 lk, hgs, pt, d, kq_scale,
                 group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
-                batch_k16_.data(), batch_v16_.data(), n_kv, kh
+                batch_k16_.data(), batch_v16_.data(), n_kv, kh,
+                attn_sinks_fp32 ? sinks_local : nullptr
             );
         }
     }
@@ -969,11 +1002,12 @@ int MnemeKVEngine::step_batch_mt_impl(
     int32_t dense_threshold,
     const int32_t* sel_cells,
     int32_t n_sel_per_tok,
+    const float* attn_sinks_fp32,
     int32_t ith,
     int32_t nth
 ) {
     if (nth <= 1) {
-        return step_batch_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok);
+        return step_batch_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok, attn_sinks_fp32);
     }
 
     const int32_t n_qh  = cfg_.num_q_heads;
@@ -1030,31 +1064,39 @@ int MnemeKVEngine::step_batch_mt_impl(
                     update_auto_policy(layer, mt_prior_complete_);
                     mt_budget_p_ = compute_budget_pages(mt_prior_complete_);
                     if (mt_prior_complete_ > mt_budget_p_) {
-                        const bool can_reuse =
+                        const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
+                        bool can_reuse =
                             cfg_.step_reuse_interval > 1 &&
                             n_tokens <= 4 &&
                             reuse_countdown_[layer] > 0 &&
                             last_quest_prior_complete_[layer] == mt_prior_complete_ &&
                             !last_selected_pages_[layer].empty() &&
                             !last_selected_pages_[layer][0].empty();
+                        if (can_reuse && cfg_.reuse_cosine_thresh > 0.0f) {
+                            can_reuse = last_quest_q_valid_[layer] != 0 &&
+                                query_cosine_similarity_avx2(q_last, last_quest_q_[layer].data(), n_qh, d) >= cfg_.reuse_cosine_thresh;
+                        }
                         if (can_reuse) {
                             mt_reuse_step_ = true;
                             reuse_countdown_[layer] -= 1;
                         } else {
-                            const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
                             quest_.prepare_mt(layer, mt_prior_complete_, q_last, nth);
                             mt_need_quest_ = true;
                             if (n_tokens <= 4) {
                                 reuse_countdown_[layer] = cfg_.step_reuse_interval - 1;
                                 last_quest_prior_complete_[layer] = mt_prior_complete_;
+                                std::memcpy(last_quest_q_[layer].data(), q_last, q_tok_stride * sizeof(float));
+                                last_quest_q_valid_[layer] = 1;
                             } else {
                                 reuse_countdown_[layer] = 0;
                                 last_quest_prior_complete_[layer] = -1;
+                                last_quest_q_valid_[layer] = 0;
                             }
                         }
                     } else {
                         reuse_countdown_[layer] = 0;
                         last_quest_prior_complete_[layer] = -1;
+                        last_quest_q_valid_[layer] = 0;
                     }
                 }
             }
@@ -1063,10 +1105,21 @@ int MnemeKVEngine::step_batch_mt_impl(
     mt_barrier_.wait(nth);
     if (mt_rc_ != 0) return mt_rc_;
 
-    // ---- Phase 1 (ALL nth threads): Parallel Q8 Quest scoring + AVX2 fast_exp softmax ----
+    // ---- Phase 1 (ALL nth threads): Parallel Q8 Quest scoring (2-Level Hierarchical at >=16K, else Flat 1-Level) ----
     if (mt_need_quest_) {
-        quest_.score_mt_worker(layer, mt_prior_complete_, ith, nth);
-        mt_barrier_.wait(nth);
+        if (quest_.is_hierarchical_active()) {
+            quest_.score_coarse_mt_worker(layer, ith, nth);
+            mt_barrier_.wait(nth);
+            if (ith == 0) {
+                quest_.select_coarse_candidates_mt(mt_prior_complete_, mt_budget_p_);
+            }
+            mt_barrier_.wait(nth);
+            quest_.score_fine_mt_worker(layer, ith, nth);
+            mt_barrier_.wait(nth);
+        } else {
+            quest_.score_mt_worker(layer, mt_prior_complete_, ith, nth);
+            mt_barrier_.wait(nth);
+        }
     }
 
     // ---- Phase 2 (ith == 0): Finalize page selection, cache lookup, NVMe I/O, peak-first spans ----
@@ -1237,7 +1290,7 @@ int MnemeKVEngine::step_batch_mt_impl(
     mt_barrier_.wait(nth);
 
     // ---- Phase 3 (ALL nth threads): Parallel GQA sparse attention ----
-    run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, mt_group_spans_, ith, nth);
+    run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, mt_group_spans_, attn_sinks_fp32, ith, nth);
     mt_barrier_.wait(nth);
 
     // ---- Phase 4 (ith == 0): Commit tokens, free temp buffers, launch async prefetch ----
@@ -1279,7 +1332,8 @@ int MnemeKVEngine::step_batch_impl(
     float kq_scale,
     int32_t dense_threshold,
     const int32_t* sel_cells,
-    int32_t n_sel_per_tok
+    int32_t n_sel_per_tok,
+    const float* attn_sinks_fp32
 ) {
     if (!valid_ || layer < 0 || layer >= cfg_.num_layers || n_tokens <= 0 || pos0 < 0) return -1;
     if (pos0 + n_tokens > cfg_.max_seq_len) return -2;
@@ -1392,7 +1446,8 @@ int MnemeKVEngine::step_batch_impl(
             } else {
                 update_auto_policy(layer, prior_complete);
                 int32_t bp = compute_budget_pages(prior_complete);
-                const bool can_reuse =
+                const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
+                bool can_reuse =
                     cfg_.step_reuse_interval > 1 &&
                     n_tokens <= 4 &&
                     prior_complete > bp &&
@@ -1400,18 +1455,24 @@ int MnemeKVEngine::step_batch_impl(
                     last_quest_prior_complete_[layer] == prior_complete &&
                     !last_selected_pages_[layer].empty() &&
                     !last_selected_pages_[layer][0].empty();
+                if (can_reuse && cfg_.reuse_cosine_thresh > 0.0f) {
+                    can_reuse = last_quest_q_valid_[layer] != 0 &&
+                        query_cosine_similarity_avx2(q_last, last_quest_q_[layer].data(), n_qh, d) >= cfg_.reuse_cosine_thresh;
+                }
                 if (can_reuse) {
                     sel_pages = last_selected_pages_[layer];
                     reuse_countdown_[layer] -= 1;
                 } else {
-                    const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
                     quest_.select_pages_per_group(layer, prior_complete, q_last, bp, sel_pages, pool_.get());
                     if (n_tokens <= 4 && prior_complete > bp) {
                         reuse_countdown_[layer] = cfg_.step_reuse_interval - 1;
                         last_quest_prior_complete_[layer] = prior_complete;
+                        std::memcpy(last_quest_q_[layer].data(), q_last, q_tok_stride * sizeof(float));
+                        last_quest_q_valid_[layer] = 1;
                     } else {
                         reuse_countdown_[layer] = 0;
                         last_quest_prior_complete_[layer] = -1;
+                        last_quest_q_valid_[layer] = 0;
                     }
                     if (n_tokens >= 16) {
                         std::vector<std::vector<int32_t>> sel_first;
@@ -1515,11 +1576,11 @@ int MnemeKVEngine::step_batch_impl(
     if (n_thr > 1) {
         pool_->parallel_for(n_thr, [&](int32_t t0, int32_t t1) {
             for (int32_t t = t0; t < t1; ++t) {
-                run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, group_spans, t, n_thr);
+                run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, group_spans, attn_sinks_fp32, t, n_thr);
             }
         });
     } else {
-        run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, group_spans, 0, 1);
+        run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, group_spans, attn_sinks_fp32, 0, 1);
     }
 
     auto ta1 = std::chrono::steady_clock::now();

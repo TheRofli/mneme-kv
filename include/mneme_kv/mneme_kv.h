@@ -80,7 +80,14 @@ typedef struct mneme_kv_config {
     float   min_budget_frac;            /* minimum page fraction floor when adaptive_top_p > 0 (default 0.04f) */
 
     /* ---- v3.0 extensions (LServe-style temporal Quest page reuse across decode steps) ---- */
-    int32_t step_reuse_interval;        /* 1 = re-score Quest every decode step (default); 2..8 = reuse selected pages for R steps (always fresh after prefill/truncate/page-close) */
+    int32_t step_reuse_interval;        /* 1 = re-score Quest every decode step (default); 2..16 = reuse selected pages for R steps */
+
+    /* ---- v4.0 extensions (Sub-linear O(1) 64K-256K engine: constant cap, 2-level Superblock Quest, FreeKV cosine guard, HiSparse LRU cap) ---- */
+    int32_t max_budget_pages;           /* 0 = legacy proportional budget_frac; >0 (e.g. 48..64) = constant O(1) page cap at 64K-256K */
+    int32_t min_budget_pages;           /* 0 = legacy linear min_budget_frac; >0 (e.g. 10..12) = constant Streaming-layer floor under adaptive_top_p */
+    int32_t max_ram_pages;              /* 0 = legacy ram_fraction*max_pages; >0 (e.g. 256) = HiSparse constant RAM LRU cap per layer/group */
+    int32_t enable_hierarchical_quest;  /* 1 = 2-level 8-page Superblock coarse-to-fine Quest at >=16K (default 1); 0 = flat 1-level */
+    float   reuse_cosine_thresh;        /* 0.0 = blind step_reuse; (0.5..0.99, e.g. 0.85) = FreeKV query-cosine guard forcing fresh Quest on focus shift */
 } mneme_kv_config_t;
 
 typedef struct mneme_kv_stats {
@@ -185,6 +192,26 @@ MNEME_KV_API int mneme_kv_step_batch_qsa_mt_fp32(
     int32_t dense_threshold,
     const int32_t* sel_cells,
     int32_t n_sel_per_tok,
+    int32_t ith,
+    int32_t nth
+);
+
+/*
+ * v4.0 Cooperative MT entry point with optional per-Q-head learnable attention sinks (`softmax_offset`),
+ * used by Flint v1.1 / gpt-oss / MiMo-V2 ISWA full-attention layers. `attn_sinks_fp32` may be NULL or [num_q_heads].
+ */
+MNEME_KV_API int mneme_kv_step_batch_sinks_mt_fp32(
+    mneme_kv_handle_t* h,
+    int32_t layer,
+    int32_t pos0,
+    int32_t n_tokens,
+    const float* q_rot_fp32,
+    const float* k_rot_fp32,
+    const float* v_fp32,
+    float* out_fp32,
+    float kq_scale,
+    int32_t dense_threshold,
+    const float* attn_sinks_fp32,
     int32_t ith,
     int32_t nth
 );

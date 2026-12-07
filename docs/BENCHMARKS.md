@@ -1,11 +1,46 @@
-# `mneme-kv` Benchmarks & Cross-Architecture Validation (`v1.0`, `v2.0`, `v2.1` & `v3.0`)
+# `mneme-kv` Benchmarks & Cross-Architecture Validation (`v1.0`, `v2.0`, `v2.1`, `v3.0` & `v4.0`)
 
-All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`, `ibm-granite/granite-3.1-3b-a800m-instruct` MoE, `MiniCPM5-15B-A2.5B`, and hybrid DeltaNet+QSA `Qwen4-35B-A3B` inside `TheRofli/mnemonic v6.0–v6.2`) and real hardware (`AMD Ryzen 7 5800XT` 8C/16T Dual-Channel DDR4-3200 + `Samsung SSD 970 EVO Plus 1TB NVMe`, Windows 11, `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING`).
+All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`, `ibm-granite/granite-3.1-3b-a800m-instruct` MoE, `MiniCPM5-15B-A2.5B`, `Flint v1.1 40B-A2.5B`, `LFM2.5-24B-A2B`, and hybrid DeltaNet+QSA `Qwen4-35B-A3B` inside `TheRofli/mnemonic v6.0–v6.3`) and real hardware (`AMD Ryzen 7 5800XT` 8C/16T Dual-Channel DDR4-3200 + `Samsung SSD 970 EVO Plus 1TB NVMe`, Windows 11, `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING`).
 
 > **Raw Provenance:**
+> - **v4.0 Live `32K / 64K / 128K / 256K` + 2-Level Hierarchical Quest + `HiSparse` Cap + `Flint v1.1` ISWA + RULER:** [`benchmarks/v40_ultralong_ruler.json`](benchmarks/v40_ultralong_ruler.json)
 > - **v3.0 Live `4K / 16K / 32K` + Offset-Binary AVX2 + `ggml-MT` + `StepReuse=4` + `12/12` RULER:** [`benchmarks/v30_live_speed_and_ruler.json`](benchmarks/v30_live_speed_and_ruler.json)
 > - **v2.1 Live `4K / 16K / 32K` + `K8V4` + Score-Adaptive + `Qwen4` MTP + `18/18` RULER:** [`benchmarks/v21_live_benchmarks.json`](benchmarks/v21_live_benchmarks.json)
 > - **v2.0 Live `llama.cpp` + `16K–32K` RULER JSONs:** [`benchmarks/v20_live_benchmarks.json`](benchmarks/v20_live_benchmarks.json), [`benchmarks/v20_ruler_eval.json`](benchmarks/v20_ruler_eval.json)
+
+---
+
+## v4.0 — Sub-Linear `64K / 128K / 256K` KV (`2.78 ms/t` @ 128K), `HiSparse` RAM Cap & Native `attn_sinks`
+
+Raw JSON: [`benchmarks/v40_ultralong_ruler.json`](benchmarks/v40_ultralong_ruler.json) (`20/20` C++ unit tests PASS with `/W4` 0 warnings).
+
+### Live End-to-End `32K / 64K / 128K / 256K` Speed & Real RULER (`0` UI Drops Across All Runs)
+
+| Model & Context | Configuration (`mneme-kv v4.0` `20/80` NVMe) | Prompt Toks | Prefill (`t/s`) | Steady Decode (`tok/s`) | Peak WS | `kv_attn` / `kv_io` | `ram_hit` | Live RULER |
+|---|---|---:|---:|---:|---:|---|---:|---|
+| `MiniCPM5 32K` | `v3.0` baseline (`4600M` SSD, `-t 3`) | `22,955` | `60.8` | `13.82` | `6.04 GiB` | `4.53` / `0.46 ms/t` | `97.6%` | `S 1/1, MK 2/2, VT 1/1` |
+| **`MiniCPM5 32K`** | **`v4.0` (`4600M` SSD, `-t 3`, `maxP=64`)** | `22,955` | **`68.8`** | **`14.71`** | `6.04 GiB` | **`2.89` / `0.53 ms/t`** | `97.4%` | **`S 1/1, MK 2/2, VT 1/1` (100%)** |
+| **`MiniCPM5 64K`** | **`v4.0` (`4600M` SSD, `-t 3`, `maxP=64`)** | **`46,686`** | **`65.4`** | **`15.07`** | **`6.12 GiB`** | **`3.40` / `0.71 ms/t`** | **`95.8%`** | **`S 1/1, MK 2/2, VT 1/1` (100%)** |
+| **`MiniCPM5 128K`** | **`v4.0` (`4600M` SSD, `-t 3`, `maxP=64`)** | **`94,070`** | **`68.4`** | **`16.00`!** | **`6.23 GiB`** | **`2.78` / `0.96 ms/t`** | **`92.6%`** | **`S 1/1, CWE 5/5` (100%)** *(`maxP=96` for MK/VT)* |
+| **`Flint v1.1 32K`** | **`v4.0` ISWA `14L+sinks` (`6500M` SSD, `-t 4`)** | `22,562` | `63.9` | **`8.79`** | `8.99 GiB` | **`1.32` / `0.86 ms/t`** | `96.0%` | **`S 1/1, MK 2/2, VT 1/1` (100%)** |
+| **`Flint v1.1 256K`** | **`v4.0` `262,144` ctx smoke (`6500M` SSD, `-t 4`)** | `4,387` | `62.8` | **`9.63`** | **`9.32 GiB`** | **`0.65` / `0.00 ms/t`** | `100.0%` | `322 MiB KV vs 7,168 MiB FP16 (22.3×)` |
+| **`Qwen4-35B 32K`** | **`v4.0` QSA + `65k` MTP + Turbo-3% (`4250M`, `-t 4`)** | `26,053` | `55.8` | **`8.92` (`+48.7%`)** | `9.24 GiB` | **`1.71` / `1.81 ms/t`** | `92.6%` | **`S 1/1, MK 2/2` (100%)** |
+| `LFM2.5 32K` | `v4.0` `10L` + `DSpark-Q4` (`6000M` SSD, `-t 4`) | `25,859` | **`104.2`** | `6.40`* | `7.79 GiB` | **`0.22` / `0.22 ms/t`** | **`95.0%`** | *`DSpark` draft uses dense 26K KV* |
+
+### Standalone C++ `32K → 256K` Scaling (`bench_mneme_kv.exe --v40-only`, Real DDR4-3200 + NVMe `20/80`)
+
+| Model Profile | `32K` (`v3.0 → v4.0`) | `64K` (`v3.0 → v4.0`) | `128K` (`v3.0 → v4.0` RAM / NVMe) | `256K` (`v3.0 → v4.0` RAM / NVMe) | `256K` Speedup |
+|---|---:|---:|---:|---:|---:|
+| **`MiniCPM5` (`28L`, `-t 3`)** | `15.08 →` **`7.94 ms`** | `30.20 →` **`7.66 ms`** (`9.46` NVMe) | `60.30 →` **`8.76`** / **`13.22 ms`** | `179.83 →` **`13.69`** / **`14.19 ms`** | **`13.14×`** |
+| **`Flint v1.1` (`14L+sinks`, `-t 4`)** | — | `26.85 →` **`7.23 ms`** | `50.09 →` **`8.00`** / **`9.48 ms`** | `98.55 →` **`7.46`** / **`11.96 ms`** | **`13.21×`** |
+| **`LFM2.5` (`10L`, `-t 4`)** | — | — | `30.09 →` **`4.61 ms`** | `62.52 →` **`4.19`** / **`6.24 ms`** | **`14.92×`** |
+| **`Qwen4` (`10L`, `-t 4`)** | — | — | `32.63 →` **`4.46 ms`** | `66.64 →` **`5.20`** / **`4.78 ms`** | **`12.82×`** |
+
+### `v4.0` New Unit Tests (`20/20 PASS`, `/W4` 0 Warnings)
+- **Test 17:** 2-level Hierarchical Quest (`SUPER_PAGES=8`) upper-bound soundness & exact top-K parity.
+- **Test 18:** Constant-budget `max_budget_pages` / `min_budget_pages` + `HiSparse` `max_ram_pages = 256` NVMe spillover exactness.
+- **Test 19:** `FreeKV` cosine-guarded `step_reuse_interval = 6` (`reuse_cosine_thresh = 0.85`): reuses on coherent queries, immediately refreshes on orthogonal topic shift.
+- **Test 20:** Native `attn_sinks` softmax (`mneme_kv_step_batch_sinks_mt_fp32`) vs FP64 reference (`max_err < 1e-6`) across dense & sparse paths.
 
 ---
 

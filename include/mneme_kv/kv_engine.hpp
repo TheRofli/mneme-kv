@@ -98,6 +98,22 @@ public:
         int32_t nth
     );
 
+    // v4.0 Cooperative MT entry point with optional per-Q-head learnable attention sinks (`softmax_offset`)
+    int step_batch_sinks_mt_fp32(
+        int32_t layer,
+        int32_t pos0,
+        int32_t n_tokens,
+        const float* q_rot_fp32,
+        const float* k_rot_fp32,
+        const float* v_fp32,
+        float* out_fp32,
+        float kq_scale,
+        int32_t dense_threshold,
+        const float* attn_sinks_fp32,
+        int32_t ith,
+        int32_t nth
+    );
+
     int prefetch_next_mid(
         int32_t current_layer,
         const float* h_mid_fp32,
@@ -154,7 +170,8 @@ private:
         float kq_scale,
         int32_t dense_threshold,
         const int32_t* sel_cells,
-        int32_t n_sel_per_tok
+        int32_t n_sel_per_tok,
+        const float* attn_sinks_fp32 = nullptr
     );
 
     int step_batch_mt_impl(
@@ -169,6 +186,7 @@ private:
         int32_t dense_threshold,
         const int32_t* sel_cells,
         int32_t n_sel_per_tok,
+        const float* attn_sinks_fp32,
         int32_t ith,
         int32_t nth
     );
@@ -189,6 +207,7 @@ private:
         float* out_fp32,
         float kq_scale,
         const std::vector<std::vector<PageSpan>>& group_spans,
+        const float* attn_sinks_fp32,
         int32_t ith,
         int32_t nth
     ) const;
@@ -212,10 +231,12 @@ private:
     std::vector<std::vector<uint8_t*>> tail_pages_;
     std::vector<int32_t> seq_len_;
 
-    // Last selected dynamic pages per [layer][group] for zero-error temporal cross-step prefetch & LServe step reuse!
+    // Last selected dynamic pages per [layer][group] for zero-error temporal cross-step prefetch & FreeKV cosine-guarded reuse!
     std::vector<std::vector<std::vector<int32_t>>> last_selected_pages_;
     std::vector<int32_t> reuse_countdown_;
     std::vector<int32_t> last_quest_prior_complete_;
+    std::vector<std::vector<float>> last_quest_q_;
+    std::vector<uint8_t> last_quest_q_valid_;
 
     // Scratch buffers
     std::vector<float> scratch_norm_;
