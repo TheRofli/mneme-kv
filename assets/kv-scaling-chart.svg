@@ -1,98 +1,89 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="mneme-kv v2.1 Speed and 16K-32K RULER Benchmarks">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 310" width="1200" height="310" role="img" aria-label="mneme-kv v2.1 Live Speed and 16K-32K RULER Benchmarks">
   <defs>
-    <linearGradient id="bgk" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#101014" />
-      <stop offset="100%" stop-color="#15141C" />
-    </linearGradient>
-    <clipPath id="clipk">
-      <rect x="0" y="0" width="1200" height="340" rx="12" />
+    <clipPath id="ck">
+      <rect x="0" y="0" width="1200" height="310" rx="12" />
     </clipPath>
   </defs>
 
-  <g clip-path="url(#clipk)" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace">
-    <rect x="0" y="0" width="1200" height="340" fill="url(#bgk)" />
+  <g clip-path="url(#ck)" font-family="'Segoe UI', system-ui, -apple-system, sans-serif">
+    <rect x="0" y="0" width="1200" height="310" fill="#111015" />
 
-    <!-- Top Strip -->
-    <rect x="0" y="0" width="1200" height="34" fill="#18171F" />
-    <line x1="0" y1="34" x2="1200" y2="34" stroke="#2C2A38" stroke-width="1" />
-    <rect x="20" y="13" width="8" height="8" rx="1.5" fill="#2EE6C5" />
-    <text x="36" y="21" fill="#EAE5D9" font-size="11" font-weight="700" letter-spacing="1.6">LIVE LLAMA.CPP + 16K–32K RULER // DDR4-3200 PURE CPU · SAMSUNG 970 EVO PLUS NVMe</text>
-    <text x="1178" y="21" text-anchor="end" fill="#827E91" font-size="10.5">ZERO GPU · 15/15 C++ TESTS</text>
+    <!-- Subtle top accent bar -->
+    <rect x="0" y="0" width="480" height="3" fill="#FFB800" />
+    <rect x="480" y="0" width="420" height="3" fill="#2EE6C5" />
+    <rect x="900" y="0" width="300" height="3" fill="#FF5722" />
 
-    <!-- LEFT PANEL: Decode Throughput -->
-    <g transform="translate(24, 52)">
-      <rect x="0" y="0" width="564" height="266" rx="8" fill="#16151D" stroke="#2C2A38" />
-      <text x="18" y="26" fill="#2EE6C5" font-size="11" font-weight="700" letter-spacing="1.4">LIVE DECODE SPEED (TOK/S · HIGHER IS BETTER)</text>
-      <text x="18" y="44" fill="#827E91" font-size="10">Stock llama.cpp KV vs mneme-kv v2.1 K8V4 (20% RAM / 80% NVMe)</text>
+    <!-- Flat center hairline divider (zero box-in-box) -->
+    <line x1="600" y1="28" x2="600" y2="282" stroke="#262433" stroke-width="1" />
+
+    <!-- LEFT COLUMN: Live Decode Throughput -->
+    <g>
+      <text x="36" y="42" fill="#EAE5D9" font-size="14" font-weight="700">Live llama.cpp Decode (DDR4-3200 Pure CPU)</text>
+      <text x="36" y="61" fill="#827E91" font-size="11.5">Stock FP16 KV (gray) vs mneme-kv v2.1 K8V4 20/80 NVMe (color)</text>
 
       <!-- MiniCPM5 4K -->
-      <text x="18" y="76" fill="#EAE5D9" font-size="10.5" font-weight="700">MiniCPM5 4K</text>
-      <rect x="132" y="62" width="196" height="10" rx="2" fill="#4A465C" />
-      <text x="336" y="71" fill="#9D988C" font-size="10">11.9 Stock</text>
-      <rect x="132" y="76" width="279" height="12" rx="2" fill="#2EE6C5" />
-      <text x="419" y="86" fill="#2EE6C5" font-size="10.5" font-weight="700">16.9 (+42% · 0 drops)</text>
+      <text x="36" y="100" fill="#EAE5D9" font-size="12" font-weight="600">MiniCPM5 4K</text>
+      <rect x="148" y="83" width="162" height="10" rx="2" fill="#4A465C" />
+      <text x="564" y="92" text-anchor="end" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">11.9 Stock</text>
+      <rect x="148" y="97" width="230" height="13" rx="2" fill="#2EE6C5" />
+      <text x="564" y="108" text-anchor="end" fill="#2EE6C5" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">16.9 tok/s (+42%)</text>
 
       <!-- MiniCPM5 16K -->
-      <text x="18" y="124" fill="#EAE5D9" font-size="10.5" font-weight="700">MiniCPM5 16K</text>
-      <rect x="132" y="110" width="94" height="10" rx="2" fill="#4A465C" />
-      <text x="234" y="119" fill="#9D988C" font-size="10">5.7 FP16 / 4.4 Q8</text>
-      <rect x="132" y="124" width="265" height="12" rx="2" fill="#18D860" />
-      <text x="405" y="134" fill="#18D860" font-size="10.5" font-weight="700">12.2–16.1 (2.8× vs Q8)</text>
+      <text x="36" y="148" fill="#EAE5D9" font-size="12" font-weight="600">MiniCPM5 16K</text>
+      <rect x="148" y="131" width="78" height="10" rx="2" fill="#4A465C" />
+      <text x="564" y="140" text-anchor="end" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">5.7 Stock</text>
+      <rect x="148" y="145" width="219" height="13" rx="2" fill="#18D860" />
+      <text x="564" y="156" text-anchor="end" fill="#18D860" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">12.2–16.1 (2.8×)</text>
 
       <!-- MiniCPM5 32K -->
-      <text x="18" y="172" fill="#EAE5D9" font-size="10.5" font-weight="700">MiniCPM5 32K</text>
-      <rect x="132" y="158" width="51" height="10" rx="2" fill="#4A465C" />
-      <text x="191" y="167" fill="#9D988C" font-size="10">3.1 Stock FP16</text>
-      <rect x="132" y="172" width="196" height="12" rx="2" fill="#FFB800" />
-      <text x="336" y="182" fill="#FFB800" font-size="10.5" font-weight="700">9.5–11.9 (3.06× · 7.5 in 5.6G)</text>
+      <text x="36" y="196" fill="#EAE5D9" font-size="12" font-weight="600">MiniCPM5 32K</text>
+      <rect x="148" y="179" width="42" height="10" rx="2" fill="#4A465C" />
+      <text x="564" y="188" text-anchor="end" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">3.1 Stock</text>
+      <rect x="148" y="193" width="162" height="13" rx="2" fill="#FFB800" />
+      <text x="564" y="204" text-anchor="end" fill="#FFB800" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">9.5–11.9 (3.06×)</text>
 
-      <!-- Qwen4 16K/32K QSA + MTP -->
-      <text x="18" y="220" fill="#EAE5D9" font-size="10.5" font-weight="700">Qwen4 16/32K</text>
-      <rect x="132" y="206" width="83" height="10" rx="2" fill="#4A465C" />
-      <text x="223" y="215" fill="#9D988C" font-size="10">5.0 / 6.0 Stock QSA</text>
-      <rect x="132" y="220" width="132" height="12" rx="2" fill="#FF5722" />
-      <text x="272" y="230" fill="#EAE5D9" font-size="10.5" font-weight="700">7.1–8.0 (16K) · 7.7 (32K QSA+MTP)</text>
+      <!-- Qwen4 16K/32K QSA+MTP -->
+      <text x="36" y="244" fill="#EAE5D9" font-size="12" font-weight="600">Qwen4 QSA</text>
+      <rect x="148" y="227" width="68" height="10" rx="2" fill="#4A465C" />
+      <text x="564" y="236" text-anchor="end" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">5.0–6.0 Stock</text>
+      <rect x="148" y="241" width="109" height="13" rx="2" fill="#FF5722" />
+      <text x="564" y="252" text-anchor="end" fill="#EAE5D9" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">7.1–8.0 (16/32K)</text>
 
-      <line x1="18" y1="242" x2="546" y2="242" stroke="#282634" />
-      <text x="18" y="258" fill="#9D988C" font-size="10">Standalone 32K AVX2 kernel: <tspan fill="#2EE6C5" font-weight="700">1,197.7 → 592.5 µs (2.02× vs v2.0)</tspan></text>
+      <text x="36" y="284" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">32K AVX2 kernel: 592.5 µs (2.02× vs v2.0 · 14.88× vs Dense)</text>
     </g>
 
-    <!-- RIGHT PANEL: Real 16K-32K RULER Accuracy -->
-    <g transform="translate(612, 52)">
-      <rect x="0" y="0" width="564" height="266" rx="8" fill="#16151D" stroke="#2C2A38" />
-      <text x="18" y="26" fill="#18D860" font-size="11" font-weight="700" letter-spacing="1.4">REAL 16K–32K RULER ACCURACY (v1.x vs v2.1 K8V4)</text>
-      <text x="18" y="44" fill="#827E91" font-size="10">Strict post-prompt exact match across all 4 RULER task families</text>
+    <!-- RIGHT COLUMN: Real 16K-32K RULER Accuracy -->
+    <g>
+      <text x="636" y="42" fill="#EAE5D9" font-size="14" font-weight="700">Real 16K–32K RULER (v1.x vs v2.1 K8V4)</text>
+      <text x="636" y="61" fill="#827E91" font-size="11.5">Strict post-prompt exact match across all 4 RULER families</text>
 
       <!-- S-NIAH -->
-      <text x="18" y="79" fill="#EAE5D9" font-size="11">16K S-NIAH-50</text>
-      <rect x="155" y="66" width="280" height="16" rx="2" fill="#18D860" />
-      <text x="444" y="78" fill="#18D860" font-size="11" font-weight="700">100% (v1: 100%)</text>
+      <text x="636" y="102" fill="#EAE5D9" font-size="12.5">16K S-NIAH</text>
+      <rect x="768" y="89" width="240" height="16" rx="3" fill="#18D860" />
+      <text x="1164" y="102" text-anchor="end" fill="#18D860" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">100% (PASS)</text>
 
       <!-- MK-NIAH -->
-      <text x="18" y="117" fill="#EAE5D9" font-size="11" font-weight="700">16K MK-NIAH</text>
-      <rect x="155" y="102" width="12" height="7" rx="1" fill="#FF5722" />
-      <text x="174" y="109" fill="#FF5722" font-size="9.5">v1.x: 0% FAIL</text>
-      <rect x="155" y="112" width="280" height="12" rx="2" fill="#18D860" />
-      <text x="444" y="122" fill="#18D860" font-size="11" font-weight="700">100% (16.1 t/s)</text>
+      <text x="636" y="148" fill="#EAE5D9" font-size="12.5" font-weight="600">16K MK-NIAH</text>
+      <rect x="768" y="131" width="14" height="8" rx="2" fill="#FF5722" />
+      <text x="1164" y="139" text-anchor="end" fill="#FF5722" font-family="'Cascadia Mono', Consolas, monospace" font-size="10.5">v1.x: 0% FAIL</text>
+      <rect x="768" y="143" width="240" height="13" rx="2" fill="#18D860" />
+      <text x="1164" y="154" text-anchor="end" fill="#18D860" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">100% (16.1 t/s)</text>
 
       <!-- VT-4hop -->
-      <text x="18" y="159" fill="#EAE5D9" font-size="11">16K–32K VT-4hop</text>
-      <rect x="155" y="146" width="280" height="16" rx="2" fill="#2EE6C5" />
-      <text x="444" y="158" fill="#2EE6C5" font-size="11" font-weight="700">100% (4/4 hops)</text>
+      <text x="636" y="196" fill="#EAE5D9" font-size="12.5">16–32K VT-4hop</text>
+      <rect x="768" y="183" width="240" height="16" rx="3" fill="#2EE6C5" />
+      <text x="1164" y="196" text-anchor="end" fill="#2EE6C5" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">100% (4/4 hops)</text>
 
       <!-- CWE-top5 -->
-      <text x="18" y="201" fill="#EAE5D9" font-size="11" font-weight="700">32K CWE-top5</text>
-      <rect x="155" y="186" width="112" height="7" rx="1" fill="#FF5722" />
-      <text x="274" y="193" fill="#FF5722" font-size="9.5">v1.x: 40% FAIL</text>
-      <rect x="155" y="196" width="280" height="12" rx="2" fill="#18D860" />
-      <text x="444" y="206" fill="#18D860" font-size="11" font-weight="700">100% (11.9 t/s)</text>
+      <text x="636" y="244" fill="#EAE5D9" font-size="12.5" font-weight="600">32K CWE-top5</text>
+      <rect x="768" y="227" width="96" height="8" rx="2" fill="#FF5722" />
+      <text x="1164" y="235" text-anchor="end" fill="#FF5722" font-family="'Cascadia Mono', Consolas, monospace" font-size="10.5">v1.x: 40% FAIL</text>
+      <rect x="768" y="239" width="240" height="13" rx="2" fill="#18D860" />
+      <text x="1164" y="250" text-anchor="end" fill="#18D860" font-family="'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">100% (11.9 t/s)</text>
 
-      <!-- Summary -->
-      <line x1="18" y1="224" x2="546" y2="224" stroke="#282634" />
-      <text x="18" y="244" fill="#EAE5D9" font-size="10.5"><tspan fill="#18D860" font-weight="700">18 / 18 PASS (100.0%)</tspan> · MiniCPM5 16K/32K + Qwen4 16K QSA+MTP</text>
-      <text x="18" y="259" fill="#9D988C" font-size="9.5">Fixed by Quest α=0.25 + (b+1) co-fetch + K8V4 exact Q8_0 keys</text>
+      <text x="636" y="284" fill="#827E91" font-family="'Cascadia Mono', Consolas, monospace" font-size="11">18/18 PASS (100.0%) · Quest α=0.25 + (b+1) + K8V4 exact keys</text>
     </g>
 
-    <rect x="0.5" y="0.5" width="1199" height="339" rx="12" fill="none" stroke="#2E2C3A" stroke-width="1" />
+    <rect x="0.5" y="0.5" width="1199" height="309" rx="12" fill="none" stroke="#2A2836" stroke-width="1" />
   </g>
 </svg>
