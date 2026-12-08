@@ -142,7 +142,16 @@ void quest_score_q8_page_list_avx2(
     float* max_out               // [n_q]
 );
 
-// v4.0 Fast AVX2 average per-head query cosine similarity (for FreeKV reuse guard, ~0.3 us)
+// v4.0 / v4.1 Fast AVX2 per-head query cosine stats (mean + min head cosine for FreeKV reuse guard, ~0.35 us)
+void query_cosine_stats_avx2(
+    const float* q_cur,
+    const float* q_prev,
+    int32_t num_q_heads,
+    int32_t head_dim,
+    float* out_mean_cos,
+    float* out_min_cos
+);
+
 float query_cosine_similarity_avx2(
     const float* q_cur,
     const float* q_prev,
@@ -157,6 +166,21 @@ void quest_softmax_accum_avx2(
     int32_t n_q,
     int32_t num_pages,
     float* dst_scores            // [num_pages] (added into)
+);
+
+// v4.1 In-place softmax probs + sum accumulation + per-head top-1/top-2 retrieval anchor extraction!
+// Overwrites `logits_io[q * num_pages + p]` with normalized prob[q][p], adds into `dst_scores[p]`,
+// and writes each head's top-2 page indices & probabilities (0 extra memory allocations!).
+void quest_softmax_probs_accum_avx2(
+    float* logits_io,            // [n_q * num_pages] IN: logits, OUT: normalized probabilities
+    const float* max_ls,         // [n_q]
+    int32_t n_q,
+    int32_t num_pages,
+    float* dst_scores,           // [num_pages] (added into)
+    int32_t* out_top1_idx,       // [n_q] or nullptr
+    float*   out_top1_prob,      // [n_q] or nullptr
+    int32_t* out_top2_idx,       // [n_q] or nullptr
+    float*   out_top2_prob       // [n_q] or nullptr
 );
 
 // Page descriptor for FP16 or Q8_0 coalesced KV pages

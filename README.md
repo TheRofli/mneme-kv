@@ -1,58 +1,50 @@
 <p align="center">
-  <img src="assets/hero-banner.svg" alt="mneme-kv v4.0 — Sub-Linear 4K–256K Sparse KV-Cache Engine for CPU + NVMe SSD" width="100%" />
+  <img src="assets/hero-banner.svg" alt="mneme-kv v4.1 — Sub-Linear 4K–256K Sparse KV-Cache Engine for CPU + NVMe SSD" width="100%" />
 </p>
 
-<h3 align="center">Sub-linear 4K–256K long-context LLM inference on CPU — 2.78 ms/tok KV at 128K in 6.2 GiB RAM.</h3>
-<p align="center">Zero training · 2-level Hierarchical Quest · <code>HiSparse</code> 256-page RAM cap · <code>FreeKV</code> cosine <code>StepReuse=6</code> · Native <code>attn_sinks</code> (Flint v1.1).</p>
+<h3 align="center">Sub-linear 4K–256K long-context LLM inference on CPU — 3.5×–4.3× faster than Stock Dense FP16 in 6 GiB RAM.</h3>
+<p align="center">Zero training · Per-head anchor protection &amp; min-cosine guard · Twilight coverage auto-expansion · Zero-sparsity Dense <code>K8V4</code> · Native <code>attn_sinks</code>.</p>
 
 <p align="center">
   <a href="#models">Models</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#quickstart"><b>Quickstart</b></a> · <a href="#api">API</a> · <a href="docs/BENCHMARKS.md">Full Report</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheRofli/mneme-kv/releases/latest"><img src="https://img.shields.io/badge/RELEASE-v4.0.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Release v4.0.0" /></a>
-  <img src="https://img.shields.io/badge/128K%20LIVE-16.0%20tok%2Fs%20(2.78ms)-18D860?style=for-the-badge&labelColor=111015" alt="128K Live" />
-  <img src="https://img.shields.io/badge/TESTS-20%2F20%20PASS-FFB800?style=for-the-badge&labelColor=111015" alt="20/20 Tests" />
+  <a href="https://github.com/TheRofli/mneme-kv/releases/latest"><img src="https://img.shields.io/badge/RELEASE-v4.1.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Release v4.1.0" /></a>
+  <img src="https://img.shields.io/badge/32K%20DEEP%20KLD--52%25%20vs%20v4.0-18D860?style=for-the-badge&labelColor=111015" alt="-52% Deep KLD" />
+  <img src="https://img.shields.io/badge/TESTS-25%2F25%20PASS-FFB800?style=for-the-badge&labelColor=111015" alt="25/25 Tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
 
-**Free, open source, pure CPU.** Caps active KV RAM to `≤256` hot pages (`HiSparse`) and streams cold pages from NVMe via Direct I/O — powering [`TheRofli/mnemonic v6.3`](https://github.com/TheRofli/mnemonic) and standalone C99 / `llama.cpp` apps (`13.1×–14.9×` faster than `v3.0` at `256K`).
+**Free, open source, pure CPU.** Caps active KV RAM to `≤256` hot pages (`HiSparse`) and streams cold pages from NVMe via Direct I/O — powering [`TheRofli/mnemonic v6.4`](https://github.com/TheRofli/mnemonic) and standalone C99 / `llama.cpp` apps (`12.8×–14.9×` faster than `v3.0` at `256K`).
+
+**What's new in `v4.1`:** per-head `min`-cosine guard (`reuse_min_head_cosine`), per-head Top-1/Top-2 anchor protection at both hierarchical levels, focused-head Twilight coverage telemetry & auto-expansion (`coverage_target` / `expand_max_pages`) with cache-aware LRU headroom, `spill_temp` recent-page safety fix (`Test 25`), and multi-sample paired RULER + deep-position KLD verification.
 
 ## Models
 
-<details>
-<summary><img src="assets/models/openbmb.png" width="22" alt="" align="middle"> &nbsp;<b>MiniCPM5-15B-A2.5B (28L GQA)</b></summary>
+<details open>
+<summary><img src="assets/models/openbmb.png" width="22" alt="" align="middle"> &nbsp;<b>MiniCPM5-15B-A2.5B (28L GQA · Paired 32K &amp; 128K Audit)</b></summary>
 
 <br>
 
-**DDR4-3200 (Measured · Zero-Lag `-t 3` CPU, 5 of 8 physical cores free, `0` UI drops)**
+**DDR4-3200 · Paired 32K (`23.8K`–`26K` tok, 49 RULER queries / 69 items + 128-step Deep KLD, `-t 3`, `0` UI drops)**
 
-| Context | Stock `llama.cpp` | `mneme-kv v3.0` | **`mneme-kv v4.0 K8V4` (`4600M` SSD)** | Peak RAM | KV Latency | Live RULER |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **32K** | 3.1 tok/s | 13.8 tok/s *(4.53ms)* | **14.7 tok/s** *(4.7× Stock)* | 6.04 GiB | **2.89 ms/t** | `S 1/1, MK 2/2, VT 1/1` *(100%)* |
-| **64K** | ~1.5 tok/s* | — | **15.1 tok/s** | 6.12 GiB | **3.40 ms/t** | `S 1/1, MK 2/2, VT 1/1` *(100%)* |
-| **128K** | OOM / <0.8* | — | **16.0 tok/s** *(224 MiB KV vs 3.5 GiB!)* | **6.23 GiB** | **2.78 ms/t** | `S 1/1, CWE 5/5` *(Balanced `maxP=96` for MK/VT)* |
+| Engine & Profile (`6.05 GiB` SSD / `9.5 GiB` Stock) | Decode (`tok/s`) | Speedup | Deep KLD (`32K`) | Retrieval Top-1 | Paired 32K RULER (49 Q / 69 items) | McNemar vs `v4.0` |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| Stock `llama.cpp` Dense FP16 *(9.52 GiB)* | `2.32–2.74` | `1.0×` | `0.000` | `100.0%` | **`69/69` (`100.0%`)** | — |
+| **`mneme-kv` Dense `K8V4`** *(0 sparsity, Pure-RAM)* | **`5.84`** | **`2.52×`** | **`0.055`** | **`98.4%`** | Zero-sparsity `LOSSLESS` mode | — |
+| `mneme-kv v4.0` Turbo *(old)* | `14.29–14.41` | `5.2×` | `0.247` | `93.8%` | `38/69` (`55.1%`, exact `49.0%`) | baseline |
+| **`mneme-kv v4.1` Turbo** (`cov=0.86, exp=112`) | **`11.78`** | **`4.30×`** | **`0.164`** *(-34%)* | `95.3%` | **`51/69` (`73.9%`)** · `S 18/20, MK 30/32` | **`p = 0.0034`** |
+| **`mneme-kv v4.1` Balanced** (`cov=0.90, exp=144`) | **`10.75`** | **`3.92×`** | `0.167` | **`98.4%`** | **`52/69` (`75.4%`)** · `S 19/20, MK 30/32` | **`p = 0.0018`** |
+| **`mneme-kv v4.1` Agent-Safe** (`cov=0.92, exp=192`) | **`7.80–8.18`** | **`2.85×–3.53×`** | **`0.119`** ***(-52%)*** | `95.3%` *(all 93.0%)* | **`58/69` (`84.1%`)** · `S 19/20, MK 30/32, CWE 5/5` | **`p = 0.0005`** |
 
-**DDR5-5600+ *(Estimated — not yet tested)***
+**128K (`81,836` tok, 25 queries / 37 items, `6.22 GiB` WS)**
 
-| Context | Stock `llama.cpp` | **`mneme-kv v4.0 K8V4`** |
-| --- | ---: | ---: |
-| **32K–64K** | ~2.7–5.5 tok/s | **~24–28 tok/s** *(SSD)* · ~30–36 *(Full-RAM)* |
-| **128K** | ~1.4 tok/s | **~26–29 tok/s** *(SSD)* · ~30–35 *(Full-RAM)* |
-
-</details>
-
-<details>
-<summary><img src="assets/models/recursivesi.png" width="22" alt="" align="middle"> &nbsp;<b>Flint v1.1 (40B-A2.5B · 14L NoPE + <code>attn_sinks</code>)</b></summary>
-
-<br>
-
-**DDR4-3200 (Measured · `6500M` SSD, Zero-Lag `-t 4` CPU, `0` UI drops)**
-
-| Context | Stock FP16 KV RAM | **`mneme-kv v4.0 ISWA + Sinks`** | KV Latency (`attn` / `io`) | Peak WS | Live RULER |
-| --- | ---: | ---: | ---: | ---: | --- |
-| **32K** | `896 MiB` | **8.79 tok/s** *(106.5 MiB KV)* | **1.32** / `0.86 ms/t` | 8.99 GiB | **`S 1/1, MK 2/2, VT 1/1` (100%)** |
-| **256K** *(ctx smoke)* | `7,168 MiB` | **9.63 tok/s** *(322 MiB KV = **22.3×** smaller!)* | **0.65** / `0.00 ms/t` | **9.32 GiB** | `100.0%` RAM hit |
+| Profile | Decode (`tok/s`) | Overall Items | `S-NIAH` | `MK-NIAH` *(exact pairs)* | `VT-4hop` | `CWE-top5` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `mneme-kv v4.0` Turbo | `13.32` | `19/37` (`51.4%`) | `8/10` | `10/16` *(`2/8` pairs)* | `1/6` | `0/5` |
+| **`mneme-kv v4.1` Turbo** | **`11.75`** | **`25/37` (`67.6%`, +16.2pp)** | `7/10` | **`13/16`** *(`5/8` pairs)* | `1/6` | **`4/5`** |
+| **`mneme-kv v4.1` Balanced** | **`10.13`** | **`25/37` (`67.6%`, +16.2pp)** | **`9/10`** | **`14/16`** ***(6/8 = 3× pairs)*** | **`2/6`** | `0/5` |
 
 </details>
 
@@ -63,11 +55,24 @@
 
 **DDR4-3200 (Measured · `4250M` SSD, Zero-Lag `-t 4` CPU, `0` UI drops)**
 
-| Context | Stock QSA | `mneme-kv v3.0` | **`mneme-kv v4.0 QSA K8V4 + MTP`** | KV Latency | Live RULER |
-| --- | ---: | ---: | ---: | ---: | --- |
-| **16K** | 5.0 tok/s | 9.1 tok/s | **9.1 tok/s** *(+82% vs Stock)* | 4.68 ms/t | **100%** (4/4) |
-| **32K** | 6.0 tok/s | 7.5 tok/s | **8.92 tok/s** *(+48.7% vs Stock!)* | **1.71 ms/t** | **`S 1/1, MK 2/2` (100%)** |
-| **128K–256K** *(C++ bench)* | — | 32.6 / 66.6 ms | **4.46 / 5.20 ms/t** *(7.3×–12.8×)* | **`< 5 ms/t`** | — |
+| Context | Stock QSA | `mneme-kv v4.1 QSA K8V4 + MTP` | RAM Hit | Multi-Sample Chat-Templated RULER |
+| --- | ---: | ---: | ---: | --- |
+| **32K** *(19 Q / 29 items)* | `6.0 tok/s` | **`8.03–11.0 tok/s`** *(+34%–83%)* | **`97.4%`** | **`29/29 (100.0%)`**: `S 8/8, MK 12/12, VT 4/4, CWE 5/5` |
+| **128K–256K** *(C++ bench)* | — | **`4.46 / 5.20 ms/t`** *(7.3×–12.8× vs v3.0)* | — | — |
+
+</details>
+
+<details>
+<summary><img src="assets/models/recursivesi.png" width="22" alt="" align="middle"> &nbsp;<b>Flint v1.1 (40B-A2.5B · 14L NoPE + <code>attn_sinks</code>)</b></summary>
+
+<br>
+
+**DDR4-3200 (Measured · `6500M` SSD, Zero-Lag `-t 4` CPU, `0` UI drops)**
+
+| Context | Stock FP16 KV RAM | **`mneme-kv v4.1 ISWA + Sinks`** | Peak WS | Multi-Sample RULER |
+| --- | ---: | ---: | ---: | --- |
+| **32K** *(19 Q / 29 items)* | `896 MiB` | **`6.4–8.8 tok/s`** *(106.5 MiB KV)* | `9.02 GiB` | **`25/29 (86.2%)`**: **`MK 12/12, VT 4/4` (100%)**, `S 6/8`, `CWE 3/5` |
+| **256K** *(ctx smoke)* | `7,168 MiB` | **`9.63 tok/s`** *(322 MiB KV = **22.3×** smaller)* | `9.32 GiB` | `100.0%` RAM hit |
 
 </details>
 
@@ -76,27 +81,26 @@
 
 <br>
 
-**DDR4-3200 (Measured · Zero-Lag `-t 4` CPU)**
+**DDR4-3200 (Measured · `6000M` SSD, Zero-Lag `-t 4` CPU, `0` UI drops)**
 
-| Context | `mneme-kv v3.0` (C++) | **`mneme-kv v4.0` (`K8V4`)** | Speedup |
-| --- | ---: | ---: | ---: |
-| **32K** *(Live `6000M` SSD)* | — | **0.22 ms/t KV** *(95.0% hit, `104.2 t/s` prefill)* | `7.79 GiB` WS |
-| **128K** *(C++ 10L bench)* | `30.09 ms/t` | **4.61 ms/t** *(RAM)* · **5.7 ms/t** *(NVMe)* | **6.53×** |
-| **256K** *(C++ 10L bench)* | `62.52 ms/t` | **4.19 ms/t** *(RAM)* · **6.24 ms/t** *(NVMe)* | **14.92×** |
+| Context | With `DSpark` (dense KV) | **`mneme-kv v4.1` (no draft at `>=32K`)** | Peak WS | Notes |
+| --- | ---: | ---: | ---: | --- |
+| **32K** *(Live)* | `5.2–6.4 tok/s` | **`9.22 tok/s` (+77%)** · `87.1 t/s` prefill | **`6.91 GiB`** | `CWE-top5 5/5 (100%)` · `90.8%` RAM hit |
+| **128K–256K** *(C++ bench)* | — | **`4.61 / 4.19 ms/t`** *(6.5×–14.9× vs v3.0)* | — | — |
 
 </details>
 
 ## Benchmarks
 
 <p align="center">
-  <img src="assets/kv-scaling-chart.svg" alt="mneme-kv v4.0 Live Speed and 32K-256K Scaling Benchmarks" width="100%" />
+  <img src="assets/kv-scaling-chart.svg" alt="mneme-kv Live Speed and 32K-256K Scaling Benchmarks" width="100%" />
 </p>
 
-[Full benchmarks, 32K–256K scaling tables & raw JSONs →](docs/BENCHMARKS.md)
+[Full benchmarks, deep-position KLD tables, McNemar stats & raw JSONs →](docs/BENCHMARKS.md)
 
 ## Quickstart
 
-**[Download `mneme-kv v4.0.0` for Windows x64 →](https://github.com/TheRofli/mneme-kv/releases/latest)**  
+**[Download `mneme-kv v4.1.0` for Windows x64 →](https://github.com/TheRofli/mneme-kv/releases/latest)**  
 <sub>Includes `mneme_kv.dll`, `mneme_kv_static.lib`, `mneme_kv.h`, `python/mneme_kv.py`, and `bench_mneme_kv.exe`.</sub>
 
 ```powershell
@@ -114,13 +118,16 @@ ctest --test-dir build -C Release --output-on-failure
 mneme_kv_config_t cfg;
 mneme_kv_default_config(&cfg);
 cfg.kv_quant_mode             = MNEME_KV_QUANT_K8V4; // 16–28 KiB pages (2.29x smaller than FP16)
-cfg.enable_hierarchical_quest = 1;                   // 2-level SUPER_PAGES=8 bounding boxes
-cfg.max_budget_pages          = 64;                  // O(1) constant compute cap at 64K–256K (96 in Balanced)
-cfg.min_budget_pages          = 12;                  // Streaming/Retrieval floor
+cfg.enable_hierarchical_quest = 1;                   // 2-level SUPER_PAGES=8 (>=32K) + per-head anchors
+cfg.max_budget_pages          = 96;                  // Balanced cap (64 Turbo, 128 Agent-Safe)
+cfg.min_budget_pages          = 16;                  // Streaming/Retrieval floor
 cfg.max_ram_pages             = 256;                 // HiSparse constant RAM ceiling at 128K–256K
-cfg.step_reuse_interval       = 6;                   // FreeKV cosine-guarded reuse
-cfg.reuse_cosine_thresh       = 0.85f;               // Auto-refresh Quest on topic shift
-cfg.adaptive_top_p            = 0.75f;               // Score-adaptive pruning
+cfg.step_reuse_interval       = 4;                   // FreeKV cosine-guarded reuse
+cfg.reuse_cosine_thresh       = 0.85f;               // Mean-head query cosine threshold
+cfg.reuse_min_head_cosine     = 0.70f;               // v4.1: Per-head min cosine guard (catches 1/32 pivots)
+cfg.coverage_target           = 0.90f;               // v4.1: Focused-head Twilight UB coverage target
+cfg.expand_max_pages          = 144;                 // v4.1: Auto-expand ceiling w/ cache-aware LRU headroom
+cfg.adaptive_top_p            = 0.85f;               // Per-head safe score-adaptive stop
 cfg.num_threads               = 1;                   // 0 extra OS threads with cooperative _mt_ calls
 cfg.nvme_slab_path            = "D:\\kv_slab.bin";
 mneme_kv_handle_t* kv         = mneme_kv_create(&cfg);

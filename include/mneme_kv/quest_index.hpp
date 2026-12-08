@@ -188,8 +188,12 @@ public:
         sb_valid_pages_[layer][sb] = static_cast<uint8_t>(cnt);
     }
 
-    bool is_hierarchical_active() const { return mt_use_hier_; }
-    uint64_t last_pages_scored() const { return last_pages_scored_; }
+    bool     is_hierarchical_active() const { return mt_use_hier_; }
+    uint64_t last_pages_scored()      const { return last_pages_scored_; }
+    bool     last_did_expand()        const { return last_did_expand_; }
+    bool     last_cov_warning()       const { return last_cov_warning_; }
+    double   last_uncovered_mean()    const { return last_uncovered_mean_; }
+    double   last_uncovered_worst()   const { return last_uncovered_worst_; }
 
     // Phase 0 (single thread, ith == 0): prepare Q8 query buffers, superblocks, and gcd-balanced job split
     void prepare_mt(
@@ -207,7 +211,7 @@ public:
 
         mt_q_ptr_ = q_rot_fp32;
         mt_use_q8_active_ = use_q8_quest_ && (alpha < 0.999f) && (d <= 512);
-        mt_use_hier_ = mt_use_q8_active_ && cfg_.enable_hierarchical_quest && (num_complete_pages >= 512);
+        mt_use_hier_ = mt_use_q8_active_ && cfg_.enable_hierarchical_quest && (num_complete_pages >= 1024);
         mt_num_sb_   = (num_complete_pages + SUPER_PAGES - 1) / SUPER_PAGES;
 
         // Compute exact gcd-balanced q_sub so total_jobs is an exact multiple of nth whenever possible!
@@ -232,6 +236,14 @@ public:
         if (mt_logits_.size() < needed_logits) {
             mt_logits_.resize(needed_logits);
         }
+        if (mt_head_top1_idx_.size() < static_cast<size_t>(n_qh)) {
+            mt_head_top1_idx_.resize(n_qh);
+            mt_head_top1_prob_.resize(n_qh);
+            mt_head_top2_idx_.resize(n_qh);
+            mt_head_top2_prob_.resize(n_qh);
+            mt_coarse_head_cov_.resize(n_qh);
+        }
+        std::fill(mt_coarse_head_cov_.begin(), mt_coarse_head_cov_.begin() + n_qh, 1.0f);
 
         if (mt_use_q8_active_) {
             // Lazily finalize any dirty complete pages (O(num_complete) byte checks, ~0.2 us)
@@ -256,8 +268,8 @@ public:
             if (mt_use_hier_ && mt_qabs_coarse_q8_.size() < q_blks) {
                 mt_qabs_coarse_q8_.resize(q_blks);
             }
-            // Boosted coarse alpha guarantees single-token needles inside 256-tok superblocks rank in top candidates!
-            const float alpha_coarse = std::min(0.50f, std::max(0.35f, alpha * 1.5f));
+            // v4.1 Boosted coarse alpha (0.50..0.65) guarantees 1-token needles inside 256-tok superblocks aren't attenuated!
+            const float alpha_coarse = std::min(0.65f, std::max(0.50f, alpha * 2.0f));
             for (int32_t qh = 0; qh < n_qh; ++qh) {
                 const float* qp = q_rot_fp32 + static_cast<size_t>(qh) * d;
                 quantize_row_q7_bias_scaled(qp, mt_q_q8_.data() + static_cast<size_t>(qh) * nb, mt_q_bias_.data() + static_cast<size_t>(qh) * nb, d, inv_sqrt_d);
@@ -320,17 +332,24 @@ public:
                 my_logits,
                 max_ptr
             );
-            quest_softmax_accum_avx2(my_logits, max_ptr, n_q, num_sb, my_dst);
+            quest_softmax_probs_accum_avx2(
+                my_logits, max_ptr, n_q, num_sb, my_dst,
+                mt_head_top1_idx_.data()  + qh0,
+                mt_head_top1_prob_.data() + qh0,
+                mt_head_top2_idx_.data()  + qh0,
+                mt_head_top2_prob_.data() + qh0
+            );
         }
     }
 
-    // ---- v4.0 Hierarchical Stage 1b (single thread, ith == 0): select candidate fine pages per group ----
+    // ---- v4.1 Hierarchical Stage 1b (single thread, ith == 0): Per-Head Top-2 Protected + Top-M Superblock Selection ----
     void select_coarse_candidates_mt(
         int32_t num_complete_pages,
         int32_t budget_pages
     ) const {
         const int32_t n_groups = cfg_.num_head_groups();
         const int32_t hgs      = cfg_.head_group_size;
+        const int32_t gqa      = cfg_.gqa_group_size();
         const int32_t q_sub    = mt_q_sub_;
         const int32_t num_sb   = mt_num_sb_;
         const int32_t sink_end     = std::min(cfg_.sink_pages, num_complete_pages);
@@ -339,10 +358,14 @@ public:
         if (mt_grp_scores_.size() < static_cast<size_t>(num_sb)) {
             mt_grp_scores_.resize(num_sb);
         }
+        if (mt_sb_picked_.size() < static_cast<size_t>(num_sb)) {
+            mt_sb_picked_.resize(num_sb);
+        }
         mt_cand_pages_.resize(n_groups);
 
-        // Select top M_sb superblocks -> 384..768 fine pages (12-18% of 128K, 6-9% of 256K -> 99.8%+ needle recall!)
-        const int32_t m_sb = std::clamp(std::max<int32_t>(budget_pages, num_sb / 6), 48, std::min<int32_t>(num_sb, 96));
+        // v4.1: widen coarse candidate pool slightly for expansion safety (still 4x-6x fewer fine pages at 128K-256K)
+        const int32_t target_budget = std::max(budget_pages, cfg_.expand_max_pages / 2);
+        const int32_t m_sb = std::clamp(std::max<int32_t>(target_budget, num_sb / 5), 64, std::min<int32_t>(num_sb, 128));
         int32_t max_cands = 0;
 
         for (int32_t g = 0; g < n_groups; ++g) {
@@ -359,18 +382,7 @@ public:
                 }
             }
 
-            mt_mid_rank_.clear();
-            mt_mid_rank_.reserve(num_sb);
-            for (int32_t sb = 0; sb < num_sb; ++sb) {
-                mt_mid_rank_.push_back({gs[sb], sb});
-            }
-            if (m_sb < num_sb) {
-                std::partial_sort(
-                    mt_mid_rank_.begin(), mt_mid_rank_.begin() + m_sb, mt_mid_rank_.end(),
-                    [](const auto& a, const auto& b) { return a.first > b.first; }
-                );
-            }
-
+            std::memset(mt_sb_picked_.data(), 0, static_cast<size_t>(num_sb));
             if (mt_picked_.size() < static_cast<size_t>(num_complete_pages)) {
                 mt_picked_.resize(num_complete_pages);
             }
@@ -378,17 +390,11 @@ public:
 
             auto& cands = mt_cand_pages_[g];
             cands.clear();
-            cands.reserve(static_cast<size_t>(m_sb) * SUPER_PAGES + cfg_.sink_pages + cfg_.recent_pages);
+            cands.reserve(static_cast<size_t>(m_sb + 32) * SUPER_PAGES + cfg_.sink_pages + cfg_.recent_pages);
 
-            // Always include sink + recent pages so their softmax mass is exact for adaptive_top_p!
-            for (int32_t p = 0; p < sink_end; ++p) {
-                if (!mt_picked_[p]) { mt_picked_[p] = 1; cands.push_back(p); }
-            }
-            for (int32_t p = recent_start; p < num_complete_pages; ++p) {
-                if (!mt_picked_[p]) { mt_picked_[p] = 1; cands.push_back(p); }
-            }
-            for (int32_t i = 0; i < m_sb; ++i) {
-                int32_t sb = mt_mid_rank_[i].second;
+            auto add_sb = [&](int32_t sb) {
+                if (sb < 0 || sb >= num_sb || mt_sb_picked_[sb]) return;
+                mt_sb_picked_[sb] = 1;
                 int32_t p0 = sb * SUPER_PAGES;
                 int32_t p1 = std::min<int32_t>(num_complete_pages, p0 + SUPER_PAGES);
                 for (int32_t p = p0; p < p1; ++p) {
@@ -397,7 +403,73 @@ public:
                         cands.push_back(p);
                     }
                 }
+            };
+
+            // Always include sink + recent pages so their softmax mass is exact
+            for (int32_t p = 0; p < sink_end; ++p) {
+                if (!mt_picked_[p]) { mt_picked_[p] = 1; cands.push_back(p); }
+                mt_sb_picked_[p / SUPER_PAGES] = 1;
             }
+            for (int32_t p = recent_start; p < num_complete_pages; ++p) {
+                if (!mt_picked_[p]) { mt_picked_[p] = 1; cands.push_back(p); }
+                mt_sb_picked_[p / SUPER_PAGES] = 1;
+            }
+
+            // v4.1 Per-Head Top-2 Coarse Protection: NO single retrieval head can be drowned out by streaming heads!
+            int32_t sb_added = 0;
+            for (int32_t lk = 0; lk < hgs; ++lk) {
+                int32_t kh = g * hgs + lk;
+                for (int32_t q_off = 0; q_off < gqa; ++q_off) {
+                    int32_t qh = kh * gqa + q_off;
+                    if (mt_head_top1_idx_[qh] >= 0 && mt_head_top1_prob_[qh] >= 0.02f) {
+                        int32_t sb1 = mt_head_top1_idx_[qh];
+                        if (!mt_sb_picked_[sb1]) sb_added++;
+                        add_sb(sb1);
+                    }
+                    if (mt_head_top2_idx_[qh] >= 0 && mt_head_top2_prob_[qh] >= 0.02f) {
+                        int32_t sb2 = mt_head_top2_idx_[qh];
+                        if (!mt_sb_picked_[sb2]) sb_added++;
+                        add_sb(sb2);
+                    }
+                }
+            }
+
+            mt_mid_rank_.clear();
+            mt_mid_rank_.reserve(num_sb);
+            for (int32_t sb = 0; sb < num_sb; ++sb) {
+                if (!mt_sb_picked_[sb]) {
+                    mt_mid_rank_.push_back({gs[sb], sb});
+                }
+            }
+            int32_t rem_sb = std::max<int32_t>(0, m_sb - sb_added);
+            int32_t avail_sb = static_cast<int32_t>(mt_mid_rank_.size());
+            int32_t take_sb = std::min(rem_sb, avail_sb);
+            if (take_sb > 0) {
+                if (take_sb < avail_sb) {
+                    std::partial_sort(
+                        mt_mid_rank_.begin(), mt_mid_rank_.begin() + take_sb, mt_mid_rank_.end(),
+                        [](const auto& a, const auto& b) { return a.first > b.first; }
+                    );
+                }
+                for (int32_t i = 0; i < take_sb; ++i) {
+                    add_sb(mt_mid_rank_[i].second);
+                }
+            }
+
+            // Compute exact per-head coarse covered probability mass for honest end-to-end coverage telemetry!
+            for (int32_t lk = 0; lk < hgs; ++lk) {
+                int32_t kh = g * hgs + lk;
+                for (int32_t q_off = 0; q_off < gqa; ++q_off) {
+                    int32_t qh = kh * gqa + q_off;
+                    const float* prob_row = mt_logits_.data() + static_cast<size_t>(qh) * num_sb;
+                    float cov = 0.0f;
+                    for (int32_t sb = 0; sb < num_sb; ++sb) {
+                        if (mt_sb_picked_[sb]) cov += prob_row[sb];
+                    }
+                    mt_coarse_head_cov_[qh] = std::clamp(cov, 0.0f, 1.0f);
+                }
+            }
+
             std::sort(cands.begin(), cands.end());
             if (static_cast<int32_t>(cands.size()) > max_cands) {
                 max_cands = static_cast<int32_t>(cands.size());
@@ -464,7 +536,13 @@ public:
                 my_logits,
                 max_ptr
             );
-            quest_softmax_accum_avx2(my_logits, max_ptr, n_q, n_cands, my_dst);
+            quest_softmax_probs_accum_avx2(
+                my_logits, max_ptr, n_q, n_cands, my_dst,
+                mt_head_top1_idx_.data()  + qh0,
+                mt_head_top1_prob_.data() + qh0,
+                mt_head_top2_idx_.data()  + qh0,
+                mt_head_top2_prob_.data() + qh0
+            );
         }
     }
 
@@ -524,7 +602,13 @@ public:
                     my_logits,
                     max_ptr
                 );
-                quest_softmax_accum_avx2(my_logits, max_ptr, n_q, num_complete_pages, my_dst);
+                quest_softmax_probs_accum_avx2(
+                    my_logits, max_ptr, n_q, num_complete_pages, my_dst,
+                    mt_head_top1_idx_.data()  + qh0,
+                    mt_head_top1_prob_.data() + qh0,
+                    mt_head_top2_idx_.data()  + qh0,
+                    mt_head_top2_prob_.data() + qh0
+                );
             }
         } else {
             // Exact FP16 fallback (used when alpha == 1.0 or head_dim % 32 != 0)
@@ -564,29 +648,59 @@ public:
                         if (u > max_ls[q_off]) max_ls[q_off] = u;
                     }
                 }
-                quest_softmax_accum_avx2(my_logits, max_ls.data(), n_q, num_complete_pages, my_dst);
+                quest_softmax_probs_accum_avx2(
+                    my_logits, max_ls.data(), n_q, num_complete_pages, my_dst,
+                    mt_head_top1_idx_.data()  + qh0,
+                    mt_head_top1_prob_.data() + qh0,
+                    mt_head_top2_idx_.data()  + qh0,
+                    mt_head_top2_prob_.data() + qh0
+                );
             }
         }
     }
 
-    // Phase 2 (single thread, ith == 0): reduce job scores per group + top-K + adaptive_top_p + (b+1) co-fetch!
+    // Phase 2 (single thread, ith == 0):
+    // v4.1 Per-Head Retrieval Anchor Protection + Per-Head Adaptive Stop + Twilight UB Coverage Auto-Expansion!
     void finalize_select_mt(
         int32_t num_complete_pages,
         int32_t budget_pages,
-        std::vector<std::vector<int32_t>>& out_selected_per_group
+        std::vector<std::vector<int32_t>>& out_selected_per_group,
+        int32_t max_ram_cap = 0
     ) const {
         const int32_t n_groups = cfg_.num_head_groups();
         const int32_t hgs      = cfg_.head_group_size;
         const int32_t gqa      = cfg_.gqa_group_size();
         const int32_t q_sub    = mt_q_sub_;
+        const int32_t n_q_grp  = hgs * gqa;
 
         out_selected_per_group.resize(n_groups);
+        last_did_expand_      = false;
+        last_cov_warning_     = false;
+        last_uncovered_mean_  = 0.0;
+        last_uncovered_worst_ = 0.0;
 
         const int32_t sink_end     = std::min(cfg_.sink_pages, num_complete_pages);
         const int32_t recent_start = std::max(sink_end, num_complete_pages - cfg_.recent_pages);
         const int32_t fixed_cnt    = sink_end + (num_complete_pages - recent_start);
         const int32_t mid_count    = recent_start - sink_end;
-        const int32_t dyn_k        = std::max(0, std::min(mid_count, budget_pages - fixed_cnt));
+
+        // v4.1 Safety + Cache-Aware Headroom: NEVER exceed max_ram_cap (which would truncate recent_pages!)
+        // and reserve >=12.5% free LRU headroom in hybrid NVMe mode to prevent cache thrashing.
+        int32_t eff_budget = budget_pages;
+        if (max_ram_cap > 0) {
+            int32_t safe_cap = std::max(fixed_cnt + 2, (max_ram_cap * 7) / 8);
+            eff_budget = std::min(eff_budget, std::min(max_ram_cap, safe_cap));
+        }
+        const int32_t base_dyn_k = std::max(0, std::min(mid_count, eff_budget - fixed_cnt));
+
+        int32_t expand_cap = (cfg_.coverage_target > 0.0f && cfg_.expand_max_pages > eff_budget)
+            ? std::min(num_complete_pages, cfg_.expand_max_pages)
+            : eff_budget;
+        if (max_ram_cap > 0) {
+            int32_t safe_exp_cap = std::max(eff_budget, (max_ram_cap * 7) / 8);
+            expand_cap = std::min(expand_cap, std::min(max_ram_cap, safe_exp_cap));
+        }
+        const int32_t max_dyn_k = std::max(base_dyn_k, std::min(mid_count, expand_cap - fixed_cnt));
 
         if (mt_grp_scores_.size() < static_cast<size_t>(num_complete_pages)) {
             mt_grp_scores_.resize(num_complete_pages);
@@ -594,23 +708,32 @@ public:
         if (mt_picked_.size() < static_cast<size_t>(num_complete_pages)) {
             mt_picked_.resize(num_complete_pages);
         }
+        if (mt_use_hier_ && mt_page_to_ci_.size() < static_cast<size_t>(num_complete_pages)) {
+            mt_page_to_ci_.assign(num_complete_pages, -1);
+        }
 
         const bool use_adaptive = (cfg_.adaptive_top_p > 0.50f && cfg_.adaptive_top_p < 0.9995f);
-        const float total_mass  = static_cast<float>(hgs * gqa);
-        const float target_mass = cfg_.adaptive_top_p * total_mass;
+        const float min_head_stop = std::max(0.55f, cfg_.adaptive_top_p - 0.12f);
         const int32_t min_tot   = (cfg_.min_budget_pages > 0)
             ? std::max(fixed_cnt + 2, cfg_.min_budget_pages)
             : std::max(fixed_cnt + 2, static_cast<int32_t>(std::lround(num_complete_pages * cfg_.min_budget_frac)));
-        const int32_t min_dyn_k = std::clamp(min_tot - fixed_cnt, 1, std::max<int32_t>(1, dyn_k));
+        const int32_t min_dyn_k = std::clamp(min_tot - fixed_cnt, 1, std::max<int32_t>(1, base_dyn_k));
+
+        double sum_uncov_mean = 0.0;
+        double max_uncov_worst = 0.0;
 
         for (int32_t g = 0; g < n_groups; ++g) {
             float* gs = mt_grp_scores_.data();
             std::memset(gs, 0, static_cast<size_t>(num_complete_pages) * sizeof(float));
 
+            const int32_t n_cands = mt_use_hier_ ? static_cast<int32_t>(mt_cand_pages_[g].size()) : num_complete_pages;
+            const int32_t stride  = mt_use_hier_ ? mt_fine_stride_ : num_complete_pages;
+
             if (mt_use_hier_) {
                 const auto& cands = mt_cand_pages_[g];
-                const int32_t n_cands = static_cast<int32_t>(cands.size());
-                const int32_t stride  = mt_fine_stride_;
+                for (int32_t ci = 0; ci < n_cands; ++ci) {
+                    mt_page_to_ci_[cands[ci]] = ci;
+                }
                 for (int32_t lk = 0; lk < hgs; ++lk) {
                     int32_t kh = g * hgs + lk;
                     for (int32_t sub = 0; sub < q_sub; ++sub) {
@@ -634,79 +757,335 @@ public:
                 }
             }
 
+            // Build exact per-Q-head probability row pointers (zero alloc for <= 128 Q-heads/group)
+            const float* q_prob_rows_stack[128];
+            float        q_coarse_cov_stack[128];
+            float        q_head_cov_stack[128];
+            uint8_t      q_focused_stack[128];
+            std::vector<const float*> q_prob_rows_heap;
+            std::vector<float>        q_coarse_cov_heap, q_head_cov_heap;
+            std::vector<uint8_t>      q_focused_heap;
+            const float** q_prob_rows = q_prob_rows_stack;
+            float*        q_coarse_cov = q_coarse_cov_stack;
+            float*        q_head_cov   = q_head_cov_stack;
+            uint8_t*      q_focused    = q_focused_stack;
+            if (n_q_grp > 128) {
+                q_prob_rows_heap.resize(n_q_grp);
+                q_coarse_cov_heap.resize(n_q_grp);
+                q_head_cov_heap.resize(n_q_grp);
+                q_focused_heap.resize(n_q_grp);
+                q_prob_rows  = q_prob_rows_heap.data();
+                q_coarse_cov = q_coarse_cov_heap.data();
+                q_head_cov   = q_head_cov_heap.data();
+                q_focused    = q_focused_heap.data();
+            }
+
+            {
+                int32_t qi = 0;
+                for (int32_t lk = 0; lk < hgs; ++lk) {
+                    int32_t kh = g * hgs + lk;
+                    for (int32_t sub = 0; sub < q_sub; ++sub) {
+                        const int32_t q_start = (gqa * sub) / q_sub;
+                        const int32_t q_end   = (gqa * (sub + 1)) / q_sub;
+                        const int32_t qh0     = kh * gqa + q_start;
+                        const float* job_base = mt_logits_.data() + static_cast<size_t>(qh0) * stride;
+                        for (int32_t q_off = 0; q_off < (q_end - q_start); ++q_off) {
+                            const int32_t qh = qh0 + q_off;
+                            q_prob_rows[qi]  = job_base + static_cast<size_t>(q_off) * n_cands;
+                            q_coarse_cov[qi] = mt_use_hier_ ? mt_coarse_head_cov_[qh] : 1.0f;
+                            q_head_cov[qi]   = 0.0f;
+                            // Focused retrieval head = sharp head whose peak page carries >= 8% probability mass
+                            q_focused[qi]    = (mt_head_top1_prob_[qh] >= 0.08f) ? 1 : 0;
+                            qi++;
+                        }
+                    }
+                }
+            }
+
             auto& sel = out_selected_per_group[g];
             sel.clear();
-            sel.reserve(budget_pages);
+            sel.reserve(expand_cap);
             std::memset(mt_picked_.data(), 0, static_cast<size_t>(num_complete_pages));
 
-            float cum_mass = 0.0f;
+            auto accum_head_cov = [&](int32_t p) {
+                int32_t idx = mt_use_hier_ ? mt_page_to_ci_[p] : p;
+                if (idx < 0 || idx >= n_cands) return;
+                for (int32_t qi = 0; qi < n_q_grp; ++qi) {
+                    q_head_cov[qi] += q_prob_rows[qi][idx];
+                }
+            };
+
+            auto eval_coverage = [&](float& out_mean_cov, float& out_focused_mean, float& out_focused_worst, bool& out_any_focused) {
+                float sum_c = 0.0f;
+                float sum_f = 0.0f;
+                float min_f = 1.0f;
+                int32_t cnt_f = 0;
+                for (int32_t qi = 0; qi < n_q_grp; ++qi) {
+                    float ec = std::min(1.0f, q_head_cov[qi] * q_coarse_cov[qi]);
+                    sum_c += ec;
+                    if (q_focused[qi]) {
+                        sum_f += ec;
+                        cnt_f++;
+                        if (ec < min_f) min_f = ec;
+                    }
+                }
+                out_mean_cov = sum_c / static_cast<float>(std::max<int32_t>(1, n_q_grp));
+                out_any_focused = (cnt_f > 0);
+                out_focused_mean  = out_any_focused ? (sum_f / static_cast<float>(cnt_f)) : out_mean_cov;
+                out_focused_worst = out_any_focused ? min_f : out_mean_cov;
+            };
+
+            // Step A: Sink + Recent pages (always pinned)
             for (int32_t p = 0; p < sink_end; ++p) {
                 sel.push_back(p);
                 mt_picked_[p] = 1;
-                cum_mass += gs[p];
+                accum_head_cov(p);
             }
             for (int32_t p = recent_start; p < num_complete_pages; ++p) {
                 mt_picked_[p] = 1;
-                cum_mass += gs[p];
+                accum_head_cov(p);
             }
 
-            if (dyn_k > 0) {
+            int32_t added = 0;
+            if (base_dyn_k > 0) {
+                // Step B (v4.1 Per-Head Top-1 Retrieval Anchor Protection):
+                // Protect sharp retrieval heads' top-1 middle pages BEFORE sum-ranked fill!
+                mt_mid_rank_.clear();
+                for (int32_t lk = 0; lk < hgs; ++lk) {
+                    int32_t kh = g * hgs + lk;
+                    for (int32_t q_off = 0; q_off < gqa; ++q_off) {
+                        int32_t qh = kh * gqa + q_off;
+                        int32_t idx1 = mt_head_top1_idx_[qh];
+                        float   pr1  = mt_head_top1_prob_[qh];
+                        if (idx1 >= 0 && pr1 >= 0.06f) {
+                            int32_t p = mt_use_hier_ ? mt_cand_pages_[g][idx1] : idx1;
+                            if (p >= sink_end && p < recent_start && !mt_picked_[p]) {
+                                mt_mid_rank_.push_back({pr1, p});
+                            }
+                        }
+                    }
+                }
+                if (!mt_mid_rank_.empty()) {
+                    std::sort(mt_mid_rank_.begin(), mt_mid_rank_.end(),
+                        [](const auto& a, const auto& b) { return a.first > b.first; });
+                    const int32_t anchor_cap = std::max<int32_t>(1, base_dyn_k / 2);
+                    for (const auto& kv : mt_mid_rank_) {
+                        if (added >= anchor_cap) break;
+                        int32_t p = kv.second;
+                        if (!mt_picked_[p]) {
+                            mt_picked_[p] = 1;
+                            sel.push_back(p);
+                            accum_head_cov(p);
+                            added++;
+                            if (cfg_.enable_successor_cofetch && added < anchor_cap) {
+                                int32_t succ = p + 1;
+                                if (succ < recent_start && !mt_picked_[succ]) {
+                                    mt_picked_[succ] = 1;
+                                    sel.push_back(succ);
+                                    accum_head_cov(succ);
+                                    added++;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Step C: Sum-ranked fill up to base_dyn_k with Per-Head Safe Adaptive Stop!
                 mt_mid_rank_.clear();
                 if (mt_use_hier_) {
                     const auto& cands = mt_cand_pages_[g];
                     mt_mid_rank_.reserve(cands.size());
                     for (int32_t p : cands) {
-                        if (p >= sink_end && p < recent_start) {
+                        if (p >= sink_end && p < recent_start && !mt_picked_[p]) {
                             mt_mid_rank_.push_back({gs[p], p});
                         }
                     }
                 } else {
                     mt_mid_rank_.reserve(mid_count);
                     for (int32_t p = sink_end; p < recent_start; ++p) {
-                        mt_mid_rank_.push_back({gs[p], p});
+                        if (!mt_picked_[p]) {
+                            mt_mid_rank_.push_back({gs[p], p});
+                        }
                     }
                 }
                 const int32_t avail_mid = static_cast<int32_t>(mt_mid_rank_.size());
-                const int32_t top_sort  = std::min(avail_mid, dyn_k);
-                if (top_sort < avail_mid) {
-                    std::partial_sort(
-                        mt_mid_rank_.begin(), mt_mid_rank_.begin() + top_sort, mt_mid_rank_.end(),
-                        [](const auto& a, const auto& b) { return a.first > b.first; }
-                    );
-                } else {
-                    std::sort(
-                        mt_mid_rank_.begin(), mt_mid_rank_.end(),
-                        [](const auto& a, const auto& b) { return a.first > b.first; }
-                    );
+                const int32_t need_sort = std::min(avail_mid, std::max<int32_t>(0, base_dyn_k - added));
+                if (need_sort > 0) {
+                    if (need_sort < avail_mid) {
+                        std::partial_sort(
+                            mt_mid_rank_.begin(), mt_mid_rank_.begin() + need_sort, mt_mid_rank_.end(),
+                            [](const auto& a, const auto& b) { return a.first > b.first; }
+                        );
+                    } else {
+                        std::sort(
+                            mt_mid_rank_.begin(), mt_mid_rank_.end(),
+                            [](const auto& a, const auto& b) { return a.first > b.first; }
+                        );
+                    }
+
+                    const int32_t cofetch_anchors = cfg_.enable_successor_cofetch ? std::max(1, base_dyn_k / 3) : 0;
+                    for (int32_t i = 0; i < need_sort && added < base_dyn_k; ++i) {
+                        if (use_adaptive && added >= min_dyn_k) {
+                            float mc = 0.0f, fmc = 0.0f, fwc = 0.0f;
+                            bool any_f = false;
+                            eval_coverage(mc, fmc, fwc, any_f);
+                            if (mc >= cfg_.adaptive_top_p && fmc >= cfg_.adaptive_top_p && fwc >= min_head_stop) {
+                                break;
+                            }
+                        }
+                        int32_t p = mt_mid_rank_[i].second;
+                        if (!mt_picked_[p]) {
+                            mt_picked_[p] = 1;
+                            sel.push_back(p);
+                            accum_head_cov(p);
+                            added++;
+                        }
+                        if (i < cofetch_anchors && added < base_dyn_k) {
+                            int32_t succ = p + 1;
+                            if (succ < recent_start && !mt_picked_[succ]) {
+                                mt_picked_[succ] = 1;
+                                sel.push_back(succ);
+                                accum_head_cov(succ);
+                                added++;
+                            }
+                        }
+                    }
                 }
 
-                int32_t added = 0;
-                const int32_t cofetch_anchors = cfg_.enable_successor_cofetch ? std::max(1, dyn_k / 3) : 0;
-                for (int32_t i = 0; i < top_sort && added < dyn_k; ++i) {
-                    if (use_adaptive && added >= min_dyn_k && cum_mass >= target_mass) {
-                        break;
+                // Step D (v4.1 Twilight/UB Focused-Head Coverage Auto-Expansion):
+                // Expand when a sharp retrieval head (top1>=0.08) is starved, OR focused heads' mean < coverage_target,
+                // OR overall coverage drops below catastrophic floor (0.82 * coverage_target, or full target when no sharp heads).
+                // This prevents flat diffuse streaming heads from thrashing the hybrid NVMe LRU cache while guaranteeing
+                // instant expansion on retrieval / multi-needle / multi-hop heads!
+                float cur_mc = 0.0f, cur_fmc = 0.0f, cur_fwc = 0.0f;
+                bool any_f = false;
+                eval_coverage(cur_mc, cur_fmc, cur_fwc, any_f);
+                const float sharp_floor = std::max(0.55f, cfg_.coverage_target - 0.14f);
+                const float global_floor = any_f ? (cfg_.coverage_target * 0.82f) : cfg_.coverage_target;
+                auto needs_expand = [&]() -> bool {
+                    return (cur_fwc < sharp_floor) || (cur_fmc < cfg_.coverage_target) || (cur_mc < global_floor);
+                };
+                if (cfg_.coverage_target > 0.0f && max_dyn_k > added && needs_expand())
+                {
+                    int32_t starved_q[128];
+                    float   starved_w[128];
+                    int32_t n_starved = 0;
+                    const bool include_diffuse = (cur_mc < global_floor);
+                    for (int32_t qi = 0; qi < n_q_grp && n_starved < 128; ++qi) {
+                        float ec = std::min(1.0f, q_head_cov[qi] * q_coarse_cov[qi]);
+                        if (q_focused[qi]) {
+                            float q_tgt = (cur_fwc < sharp_floor) ? sharp_floor : cfg_.coverage_target;
+                            if (ec < std::max(sharp_floor, cfg_.coverage_target)) {
+                                starved_q[n_starved] = qi;
+                                // Weight retrieval heads 2x higher when below sharp_floor
+                                float boost = (ec < sharp_floor) ? 2.0f : 1.0f;
+                                starved_w[n_starved] = boost * std::max(0.05f, q_tgt - ec);
+                                n_starved++;
+                            }
+                        } else if (include_diffuse && ec < global_floor) {
+                            starved_q[n_starved] = qi;
+                            starved_w[n_starved] = std::max(0.05f, global_floor - ec);
+                            n_starved++;
+                        }
                     }
-                    int32_t p = mt_mid_rank_[i].second;
-                    if (!mt_picked_[p]) {
-                        mt_picked_[p] = 1;
-                        sel.push_back(p);
-                        cum_mass += gs[p];
-                        added++;
-                    }
-                    if (i < cofetch_anchors && added < dyn_k) {
-                        int32_t succ = p + 1;
-                        if (succ < recent_start && !mt_picked_[succ]) {
-                            mt_picked_[succ] = 1;
-                            sel.push_back(succ);
-                            cum_mass += gs[succ];
-                            added++;
+                    if (n_starved > 0) {
+                        mt_mid_rank_.clear();
+                        if (mt_use_hier_) {
+                            const auto& cands = mt_cand_pages_[g];
+                            for (int32_t ci = 0; ci < n_cands; ++ci) {
+                                int32_t p = cands[ci];
+                                if (p >= sink_end && p < recent_start && !mt_picked_[p]) {
+                                    float sc = 0.0f;
+                                    for (int32_t s = 0; s < n_starved; ++s) {
+                                        sc += starved_w[s] * q_prob_rows[starved_q[s]][ci];
+                                    }
+                                    if (sc > 1e-6f) mt_mid_rank_.push_back({sc, p});
+                                }
+                            }
+                        } else {
+                            for (int32_t p = sink_end; p < recent_start; ++p) {
+                                if (!mt_picked_[p]) {
+                                    float sc = 0.0f;
+                                    for (int32_t s = 0; s < n_starved; ++s) {
+                                        sc += starved_w[s] * q_prob_rows[starved_q[s]][p];
+                                    }
+                                    if (sc > 1e-6f) mt_mid_rank_.push_back({sc, p});
+                                }
+                            }
+                        }
+                        const int32_t exp_avail = static_cast<int32_t>(mt_mid_rank_.size());
+                        const int32_t exp_need  = std::min(exp_avail, max_dyn_k - added);
+                        if (exp_need > 0) {
+                            if (exp_need < exp_avail) {
+                                std::partial_sort(
+                                    mt_mid_rank_.begin(), mt_mid_rank_.begin() + exp_need, mt_mid_rank_.end(),
+                                    [](const auto& a, const auto& b) { return a.first > b.first; }
+                                );
+                            } else {
+                                std::sort(
+                                    mt_mid_rank_.begin(), mt_mid_rank_.end(),
+                                    [](const auto& a, const auto& b) { return a.first > b.first; }
+                                );
+                            }
+                            bool expanded_any = false;
+                            for (int32_t i = 0; i < exp_need && added < max_dyn_k; ++i) {
+                                int32_t p = mt_mid_rank_[i].second;
+                                if (!mt_picked_[p]) {
+                                    mt_picked_[p] = 1;
+                                    sel.push_back(p);
+                                    accum_head_cov(p);
+                                    added++;
+                                    expanded_any = true;
+                                }
+                                if (cfg_.enable_successor_cofetch && i < 16 && added < max_dyn_k) {
+                                    int32_t succ = p + 1;
+                                    if (succ < recent_start && !mt_picked_[succ]) {
+                                        mt_picked_[succ] = 1;
+                                        sel.push_back(succ);
+                                        accum_head_cov(succ);
+                                        added++;
+                                        expanded_any = true;
+                                    }
+                                }
+                                if ((i & 3) == 3) {
+                                    eval_coverage(cur_mc, cur_fmc, cur_fwc, any_f);
+                                    if (!needs_expand()) {
+                                        break;
+                                    }
+                                }
+                            }
+                            if (expanded_any && added > base_dyn_k) {
+                                last_did_expand_ = true;
+                            }
                         }
                     }
                 }
             }
+
+            float final_mc = 0.0f, final_fmc = 0.0f, final_fwc = 0.0f;
+            bool final_any_f = false;
+            eval_coverage(final_mc, final_fmc, final_fwc, final_any_f);
+            sum_uncov_mean += std::clamp(1.0 - static_cast<double>(final_mc), 0.0, 1.0);
+            double w_uncov = std::clamp(1.0 - static_cast<double>(final_fwc), 0.0, 1.0);
+            if (w_uncov > max_uncov_worst) max_uncov_worst = w_uncov;
+
+            const float warn_floor = (cfg_.coverage_target > 0.0f) ? (cfg_.coverage_target - 0.05f) : 0.85f;
+            if (final_fwc < warn_floor) {
+                last_cov_warning_ = true;
+            }
+
+            // Reset sparse page->ci lookup cleanly (O(n_cands))
+            if (mt_use_hier_) {
+                for (int32_t p : mt_cand_pages_[g]) {
+                    mt_page_to_ci_[p] = -1;
+                }
+            }
+
             for (int32_t p = recent_start; p < num_complete_pages; ++p) sel.push_back(p);
             std::sort(sel.begin(), sel.end());
         }
+        last_uncovered_mean_  = sum_uncov_mean / static_cast<double>(std::max<int32_t>(1, n_groups));
+        last_uncovered_worst_ = max_uncov_worst;
     }
 
     // Standalone single-call wrapper (uses optional SpinThreadPool* for unit tests & standalone API)
@@ -716,7 +1095,8 @@ public:
         const float* q_rot_fp32,  // [num_q_heads * head_dim]
         int32_t budget_pages,
         std::vector<std::vector<int32_t>>& out_selected_per_group,
-        SpinThreadPool* pool = nullptr
+        SpinThreadPool* pool = nullptr,
+        int32_t max_ram_cap = 0
     ) const {
         const int32_t n_groups = cfg_.num_head_groups();
         out_selected_per_group.resize(n_groups);
@@ -726,7 +1106,11 @@ public:
                 out_selected_per_group[g].resize(num_complete_pages);
                 for (int32_t p = 0; p < num_complete_pages; ++p) out_selected_per_group[g][p] = p;
             }
-            last_pages_scored_ = 0;
+            last_pages_scored_    = 0;
+            last_did_expand_      = false;
+            last_cov_warning_     = false;
+            last_uncovered_mean_  = 0.0;
+            last_uncovered_worst_ = 0.0;
             return;
         }
 
@@ -757,7 +1141,7 @@ public:
                 score_mt_worker(layer, num_complete_pages, 0, 1);
             }
         }
-        finalize_select_mt(num_complete_pages, budget_pages, out_selected_per_group);
+        finalize_select_mt(num_complete_pages, budget_pages, out_selected_per_group, max_ram_cap);
     }
 
     // Direct access for unit testing the exact Quest upper-bound invariant
@@ -795,6 +1179,10 @@ private:
     mutable int32_t  mt_q_sub_ = 1;
     mutable int32_t  mt_total_jobs_ = 1;
     mutable uint64_t last_pages_scored_ = 0;
+    mutable bool     last_did_expand_ = false;
+    mutable bool     last_cov_warning_ = false;
+    mutable double   last_uncovered_mean_ = 0.0;
+    mutable double   last_uncovered_worst_ = 0.0;
     mutable std::vector<BlockQ8_0> mt_q_q8_;
     mutable std::vector<float>     mt_q_bias_;
     mutable std::vector<BlockQ8_0> mt_qabs_q8_;
@@ -803,6 +1191,13 @@ private:
     mutable std::vector<float>     mt_job_scores_;
     mutable std::vector<float>     mt_grp_scores_;
     mutable std::vector<uint8_t>   mt_picked_;
+    mutable std::vector<uint8_t>   mt_sb_picked_;
+    mutable std::vector<int32_t>   mt_page_to_ci_;
+    mutable std::vector<int32_t>   mt_head_top1_idx_;
+    mutable std::vector<float>     mt_head_top1_prob_;
+    mutable std::vector<int32_t>   mt_head_top2_idx_;
+    mutable std::vector<float>     mt_head_top2_prob_;
+    mutable std::vector<float>     mt_coarse_head_cov_;
     mutable std::vector<std::vector<int32_t>> mt_cand_pages_;
     mutable std::vector<std::pair<float, int32_t>> mt_mid_rank_;
 };

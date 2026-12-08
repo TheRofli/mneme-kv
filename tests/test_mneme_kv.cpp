@@ -1185,6 +1185,409 @@ static void test_v40_attn_sinks_exact_parity() {
     CHECK(max_err < 1e-5, "attn_sinks attention diverged from FP64 reference!");
 }
 
+// ---------------------------------------------------------------------------
+// Test 21: v4.1 Per-Head Min Cosine Guard in FreeKV (single retrieval head pivot among 32 heads!)
+// ---------------------------------------------------------------------------
+static void test_v41_per_head_min_cosine_guard() {
+    const int32_t n_qh = 32, n_kv = 2, d = 64, pt = 32;
+    const int32_t num_pages = 80;
+    const int32_t T_pre = num_pages * pt;
+
+    mneme_kv_config_t cfg;
+    mneme_kv_default_config(&cfg);
+    cfg.num_layers = 1;
+    cfg.num_q_heads = n_qh;
+    cfg.num_kv_heads = n_kv;
+    cfg.head_dim = d;
+    cfg.page_tokens = pt;
+    cfg.max_seq_len = 4096;
+    cfg.head_group_size = n_kv;
+    cfg.ram_fraction = 1.0f;
+    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.max_budget_pages = 16;
+    cfg.step_reuse_interval = 6;
+    cfg.reuse_cosine_thresh = 0.85f;
+    cfg.reuse_min_head_cosine = 0.65f; // any single head < 0.65 forces refresh!
+    cfg.enable_hierarchical_quest = 0;
+    cfg.num_threads = 1;
+
+    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    CHECK(h != nullptr, "Test 21 create failed");
+
+    std::mt19937 rng(4101);
+    std::normal_distribution<float> nd(0.0f, 0.25f);
+    std::vector<float> K(static_cast<size_t>(T_pre) * n_kv * d);
+    std::vector<float> V(static_cast<size_t>(T_pre) * n_kv * d);
+    for (auto& x : K) x = nd(rng);
+    for (auto& x : V) x = nd(rng);
+
+    // Plant Needle A at page 20 (dim 0..15 = +3.0, V[0] = +7.0) and Needle B at page 55 (dim 16..31 = +3.0, V[1] = -9.0)
+    auto plant_needle = [&](int32_t page, int32_t dim0, float v_val, int32_t v_dim) {
+        int32_t tok = page * pt + 10;
+        for (int32_t kh = 0; kh < n_kv; ++kh) {
+            float* kp = K.data() + (static_cast<size_t>(tok) * n_kv + kh) * d;
+            float* vp = V.data() + (static_cast<size_t>(tok) * n_kv + kh) * d;
+            std::fill(kp, kp + d, 0.0f);
+            for (int32_t i = dim0; i < dim0 + 16; ++i) kp[i] = 3.5f;
+            std::fill(vp, vp + d, 0.0f);
+            vp[v_dim] = v_val;
+        }
+    };
+    plant_needle(20, 0,  +7.0f, 0);
+    plant_needle(55, 16, -9.0f, 1);
+
+    std::vector<float> Qpre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
+    std::vector<float> Opre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+    CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 21 prefill failed");
+
+    // Step 1: all 32 heads point at Needle A (dim 0..15)
+    std::vector<float> Q1(static_cast<size_t>(n_qh) * d, 0.0f);
+    for (int32_t qh = 0; qh < n_qh; ++qh) {
+        for (int32_t i = 0; i < 16; ++i) Q1[static_cast<size_t>(qh) * d + i] = 3.5f;
+    }
+    std::vector<float> K1(static_cast<size_t>(n_kv) * d, 0.0f), V1(static_cast<size_t>(n_kv) * d, 0.0f), O1(static_cast<size_t>(n_qh) * d, 0.0f);
+    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, Q1.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 21 step1 failed");
+    CHECK(O1[0] > 6.5f, "Test 21 step1 missed Needle A");
+
+    // Step 2: 31 heads stay IDENTICAL (cos = 1.0), ONLY head 31 pivots orthogonally to Needle B (dim 16..31, cos = 0.0)!
+    // Mean cos = 31/32 = 0.96875 (>= 0.85!), min cos = 0.0 (< 0.65!) -> v4.1 MUST refresh Quest and find Needle B!
+    std::vector<float> Q2 = Q1;
+    std::fill(Q2.data() + static_cast<size_t>(31) * d, Q2.data() + static_cast<size_t>(32) * d, 0.0f);
+    for (int32_t i = 16; i < 32; ++i) Q2[static_cast<size_t>(31) * d + i] = 3.5f;
+
+    float mean_c = 0.0f, min_c = 0.0f;
+    query_cosine_stats_avx2(Q2.data(), Q1.data(), n_qh, d, &mean_c, &min_c);
+    CHECK(mean_c > 0.95f && min_c < 0.05f, "Test 21 cosine stats wrong");
+
+    std::vector<float> O2(static_cast<size_t>(n_qh) * d, 0.0f);
+    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre + 1, 1, Q2.data(), K1.data(), V1.data(), O2.data(), kq_scale, 256) == 0, "Test 21 step2 failed");
+    float head31_v1 = O2[static_cast<size_t>(31) * d + 1];
+    mneme_kv_destroy(h);
+    std::cout << "[PASS] Test 21 (v4.1 Per-Head Min Cosine Guard, 1/32 head pivot): mean_cos=" << mean_c
+              << " min_cos=" << min_c << " head31_val=" << head31_v1 << " (target -9.0)\n";
+    CHECK(head31_v1 < -8.0f, "Single-head pivot failed to refresh Quest and recover Needle B!");
+}
+
+// ---------------------------------------------------------------------------
+// Test 22: v4.1 Per-Head Retrieval Anchor Protection under adaptive_top_p (1 retrieval head vs 31 streaming heads!)
+// ---------------------------------------------------------------------------
+static void test_v41_retrieval_head_protection_under_adaptive() {
+    const int32_t n_qh = 32, n_kv = 2, d = 64, pt = 32;
+    const int32_t num_pages = 120;
+    const int32_t T_pre = num_pages * pt;
+
+    mneme_kv_config_t cfg;
+    mneme_kv_default_config(&cfg);
+    cfg.num_layers = 1;
+    cfg.num_q_heads = n_qh;
+    cfg.num_kv_heads = n_kv;
+    cfg.head_dim = d;
+    cfg.page_tokens = pt;
+    cfg.max_seq_len = 4096;
+    cfg.head_group_size = n_kv;
+    cfg.ram_fraction = 1.0f;
+    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.max_budget_pages = 32;
+    cfg.min_budget_pages = 10;
+    cfg.adaptive_top_p = 0.75f; // previously starved 1 retrieval head because 31 streaming heads hit > 0.75 on sink+recent!
+    cfg.enable_hierarchical_quest = 0;
+    cfg.num_threads = 1;
+
+    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    CHECK(h != nullptr, "Test 22 create failed");
+
+    std::mt19937 rng(4102);
+    std::normal_distribution<float> nd(0.0f, 0.2f);
+    std::vector<float> K(static_cast<size_t>(T_pre) * n_kv * d);
+    std::vector<float> V(static_cast<size_t>(T_pre) * n_kv * d);
+    for (auto& x : K) x = nd(rng);
+    for (auto& x : V) x = nd(rng);
+
+    // Sink page 0 strongly attracts the 31 streaming heads (dim 0..15 = +4.0)
+    for (int32_t t = 0; t < pt; ++t) {
+        for (int32_t kh = 0; kh < n_kv; ++kh) {
+            float* kp = K.data() + (static_cast<size_t>(t) * n_kv + kh) * d;
+            for (int32_t i = 0; i < 16; ++i) kp[i] = 4.0f;
+        }
+    }
+    // Single distant needle at page 67 attracts ONLY head 17 (dim 32..47 = +4.0, V[5] = +11.5)
+    {
+        int32_t tok = 67 * pt + 15;
+        for (int32_t kh = 0; kh < n_kv; ++kh) {
+            float* kp = K.data() + (static_cast<size_t>(tok) * n_kv + kh) * d;
+            float* vp = V.data() + (static_cast<size_t>(tok) * n_kv + kh) * d;
+            std::fill(kp, kp + d, 0.0f);
+            for (int32_t i = 32; i < 48; ++i) kp[i] = 4.0f;
+            std::fill(vp, vp + d, 0.0f);
+            vp[5] = 11.5f;
+        }
+    }
+
+    std::vector<float> Qpre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
+    std::vector<float> Opre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+    CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 22 prefill failed");
+
+    // 31 streaming heads point at sink (dim 0..15), ONLY head 17 points at distant needle (dim 32..47)!
+    std::vector<float> Qdec(static_cast<size_t>(n_qh) * d, 0.0f);
+    for (int32_t qh = 0; qh < n_qh; ++qh) {
+        if (qh == 17) {
+            for (int32_t i = 32; i < 48; ++i) Qdec[static_cast<size_t>(qh) * d + i] = 4.0f;
+        } else {
+            for (int32_t i = 0; i < 16; ++i) Qdec[static_cast<size_t>(qh) * d + i] = 4.0f;
+        }
+    }
+    std::vector<float> K1(static_cast<size_t>(n_kv) * d, 0.0f), V1(static_cast<size_t>(n_kv) * d, 0.0f), O1(static_cast<size_t>(n_qh) * d, 0.0f);
+    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, Qdec.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 22 decode failed");
+
+    float h17_val = O1[static_cast<size_t>(17) * d + 5];
+    mneme_kv_stats_t st{};
+    mneme_kv_get_stats(h, &st);
+    mneme_kv_destroy(h);
+    std::cout << "[PASS] Test 22 (v4.1 Per-Head Anchor Protection, 1 retrieval vs 31 streaming heads): h17_val="
+              << h17_val << " (target +11.5) avg_pages=" << st.avg_selected_pages
+              << " uncov_worst=" << st.last_uncovered_mass_worst << "\n";
+    CHECK(h17_val > 10.5f, "Retrieval head 17 was starved by 31 streaming heads under adaptive_top_p!");
+}
+
+// ---------------------------------------------------------------------------
+// Test 23: v4.1 Twilight UB Coverage Signal + Dynamic Budget Auto-Expansion
+// ---------------------------------------------------------------------------
+static void test_v41_coverage_auto_expansion_and_warning() {
+    const int32_t n_qh = 8, n_kv = 2, d = 64, pt = 32;
+    const int32_t num_pages = 160;
+    const int32_t T_pre = num_pages * pt;
+
+    auto make_kv_and_run = [&](int32_t expand_max, mneme_kv_stats_t& out_st, float& out_v0) {
+        mneme_kv_config_t cfg;
+        mneme_kv_default_config(&cfg);
+        cfg.num_layers = 1;
+        cfg.num_q_heads = n_qh;
+        cfg.num_kv_heads = n_kv;
+        cfg.head_dim = d;
+        cfg.page_tokens = pt;
+        cfg.max_seq_len = 8192;
+        cfg.head_group_size = n_kv;
+        cfg.ram_fraction = 1.0f;
+        cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+        cfg.max_budget_pages = 16;          // tight base budget (only 10 mid pages after 6 sink+recent)
+        cfg.coverage_target = 0.92f;        // require >= 92% per-head Quest coverage!
+        cfg.expand_max_pages = expand_max;  // 0 = capped (warning), 64 = auto-expand!
+        cfg.enable_hierarchical_quest = 0;
+        cfg.enable_successor_cofetch = 0;
+        cfg.num_threads = 1;
+
+        mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+        CHECK(h != nullptr, "Test 23 create failed");
+
+        std::mt19937 rng(4103);
+        std::normal_distribution<float> nd(0.0f, 0.15f);
+        std::vector<float> K(static_cast<size_t>(T_pre) * n_kv * d);
+        std::vector<float> V(static_cast<size_t>(T_pre) * n_kv * d);
+        for (auto& x : K) x = nd(rng);
+        for (auto& x : V) x = 0.0f;
+
+        // Spread equal attention mass across 24 distinct middle pages (pages 10, 14, 18, ..., 102)!
+        // Base budget (10 mid pages) covers only ~10/24 = 41.7% (uncovered ~58.3%!) -> must trigger auto-expansion!
+        for (int32_t m = 0; m < 24; ++m) {
+            int32_t p = 10 + m * 4;
+            int32_t tok = p * pt + 5;
+            for (int32_t kh = 0; kh < n_kv; ++kh) {
+                float* kp = K.data() + (static_cast<size_t>(tok) * n_kv + kh) * d;
+                float* vp = V.data() + (static_cast<size_t>(tok) * n_kv + kh) * d;
+                std::fill(kp, kp + d, 0.0f);
+                for (int32_t i = 0; i < 16; ++i) kp[i] = 2.8f;
+                vp[0] = 5.0f;
+            }
+        }
+
+        std::vector<float> Qpre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
+        std::vector<float> Opre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
+        const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+        CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 23 prefill");
+        mneme_kv_reset_stats(h);
+
+        std::vector<float> Qdec(static_cast<size_t>(n_qh) * d, 0.0f);
+        for (int32_t qh = 0; qh < n_qh; ++qh) {
+            for (int32_t i = 0; i < 16; ++i) Qdec[static_cast<size_t>(qh) * d + i] = 2.8f;
+        }
+        std::vector<float> K1(static_cast<size_t>(n_kv) * d, 0.0f), V1(static_cast<size_t>(n_kv) * d, 0.0f), O1(static_cast<size_t>(n_qh) * d, 0.0f);
+        CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, Qdec.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 23 decode");
+        mneme_kv_get_stats(h, &out_st);
+        out_v0 = O1[0];
+        mneme_kv_destroy(h);
+    };
+
+    mneme_kv_stats_t st_cap{}, st_exp{};
+    float v_cap = 0.0f, v_exp = 0.0f;
+    make_kv_and_run(0,  st_cap, v_cap);
+    make_kv_and_run(64, st_exp, v_exp);
+
+    std::cout << "[PASS] Test 23 (v4.1 Coverage Auto-Expansion & Warning Signal): "
+              << "capped(pages=" << st_cap.avg_selected_pages << ", uncov=" << st_cap.last_uncovered_mass_worst
+              << ", warn=" << st_cap.coverage_warnings << ") -> expanded(pages=" << st_exp.avg_selected_pages
+              << ", uncov=" << st_exp.last_uncovered_mass_worst << ", exp=" << st_exp.coverage_expansions
+              << ", warn=" << st_exp.coverage_warnings << ")\n";
+    CHECK(st_cap.coverage_warnings >= 1 && st_cap.last_uncovered_mass_worst > 0.30, "Capped run must emit coverage warning!");
+    CHECK(st_exp.coverage_expansions >= 1 && st_exp.avg_selected_pages > 24.0, "Expanded run must auto-expand past base budget!");
+    CHECK(st_exp.last_uncovered_mass_worst < 0.09, "Expanded run must achieve >= 91% coverage!");
+}
+
+// ---------------------------------------------------------------------------
+// Test 24: v4.1 2-Level Hierarchical Superblock Multi-Needle Recall at 64K (2,048 pages, 4 heads x 4 needles)
+// ---------------------------------------------------------------------------
+static void test_v41_hierarchical_64k_multi_needle_recall() {
+    const int32_t n_qh = 32, n_kv = 2, d = 64, pt = 32;
+    const int32_t num_pages = 2048; // 65,536 tokens (256 Level-1 superblocks!)
+    EngineConfig cfg;
+    cfg.num_layers = 1;
+    cfg.num_q_heads = n_qh;
+    cfg.num_kv_heads = n_kv;
+    cfg.head_dim = d;
+    cfg.page_tokens = pt;
+    cfg.max_seq_len = num_pages * pt + 64;
+    cfg.head_group_size = n_kv;
+    cfg.quest_alpha = 0.25f;
+    cfg.enable_hierarchical_quest = true;
+    cfg.adaptive_top_p = 0.75f;
+    cfg.min_budget_pages = 12;
+    cfg.max_budget_pages = 64;
+    cfg.coverage_target = 0.90f;
+    cfg.expand_max_pages = 128;
+
+    QuestIndex qi;
+    qi.init(cfg);
+
+    std::mt19937 rng(4104);
+    std::normal_distribution<float> nd(0.0f, 0.25f);
+    std::vector<float> k_f32(static_cast<size_t>(n_kv) * d);
+    std::vector<uint16_t> k_f16(static_cast<size_t>(n_kv) * d);
+
+    // 4 distant 1-token needles in 4 separate 256-token superblocks
+    const int32_t needle_pages[4] = { 213, 749, 1322, 1811 };
+    const int32_t needle_heads[4] = { 3, 11, 19, 27 };
+    const int32_t needle_dims[4]  = { 0, 16, 32, 48 };
+
+    for (int32_t p = 0; p < num_pages; ++p) {
+        // 2 representative filler tokens per page + needle token on needle pages
+        for (int32_t t = 0; t < 3; ++t) {
+            for (auto& x : k_f32) x = nd(rng);
+            if (p < 2) {
+                for (int32_t kh = 0; kh < n_kv; ++kh)
+                    for (int32_t i = 0; i < 8; ++i) k_f32[static_cast<size_t>(kh) * d + i] = 3.5f;
+            }
+            if (t == 2) {
+                for (int n = 0; n < 4; ++n) {
+                    if (p == needle_pages[n]) {
+                        for (int32_t kh = 0; kh < n_kv; ++kh) {
+                            std::fill(k_f32.data() + static_cast<size_t>(kh) * d, k_f32.data() + static_cast<size_t>(kh + 1) * d, 0.0f);
+                            for (int32_t i = needle_dims[n]; i < needle_dims[n] + 16; ++i) {
+                                k_f32[static_cast<size_t>(kh) * d + i] = 4.5f;
+                            }
+                        }
+                    }
+                }
+            }
+            fp32_to_fp16_vec(k_f32.data(), k_f16.data(), n_kv * d);
+            qi.update_token_fp16(0, p, t == 0, k_f16.data());
+        }
+        qi.finalize_page_q8(0, p);
+    }
+
+    // 28 streaming heads point at sink (dim 0..7); 4 retrieval heads point at 4 distinct distant needles!
+    std::vector<float> q_rot(static_cast<size_t>(n_qh) * d, 0.0f);
+    for (int32_t qh = 0; qh < n_qh; ++qh) {
+        for (int32_t i = 0; i < 8; ++i) q_rot[static_cast<size_t>(qh) * d + i] = 3.5f;
+    }
+    for (int n = 0; n < 4; ++n) {
+        float* qp = q_rot.data() + static_cast<size_t>(needle_heads[n]) * d;
+        std::fill(qp, qp + d, 0.0f);
+        for (int32_t i = needle_dims[n]; i < needle_dims[n] + 16; ++i) qp[i] = 4.5f;
+    }
+
+    std::vector<std::vector<int32_t>> sel;
+    qi.select_pages_per_group(0, num_pages, q_rot.data(), 64, sel, nullptr, 256);
+    CHECK(qi.is_hierarchical_active(), "Test 24 must run 2-level hierarchical path at 2048 pages");
+
+    int hits = 0;
+    for (int n = 0; n < 4; ++n) {
+        if (std::binary_search(sel[0].begin(), sel[0].end(), needle_pages[n])) hits++;
+    }
+    std::cout << "[PASS] Test 24 (v4.1 64K 2-Level Hierarchical Multi-Needle Recall, 4/32 retrieval heads): "
+              << hits << "/4 needles found, sel_pages=" << sel[0].size()
+              << ", scored=" << qi.last_pages_scored() << "/" << num_pages
+              << ", uncov_worst=" << qi.last_uncovered_worst() << "\n";
+    CHECK(hits == 4, "Hierarchical 64K multi-needle recall missed at least one of the 4 needles!");
+}
+
+// ---------------------------------------------------------------------------
+// Test 25: v4.1 Budget > RAM-Slots Safety Invariant (NEVER truncate recent_pages in Hybrid NVMe!)
+// ---------------------------------------------------------------------------
+static void test_v41_budget_gt_ram_slots_preserves_recent() {
+    const int32_t n_qh = 8, n_kv = 2, d = 64, pt = 32;
+    const int32_t num_pages = 80; // 2560 tokens
+    const int32_t T_pre = num_pages * pt;
+    const std::string slab_path = "test_mneme_kv_v41_bgt_ram.bin";
+    std::remove(slab_path.c_str());
+
+    mneme_kv_config_t cfg;
+    mneme_kv_default_config(&cfg);
+    cfg.num_layers = 1;
+    cfg.num_q_heads = n_qh;
+    cfg.num_kv_heads = n_kv;
+    cfg.head_dim = d;
+    cfg.page_tokens = pt;
+    cfg.max_seq_len = 3072;
+    cfg.head_group_size = n_kv;
+    cfg.ram_fraction = 0.20f;      // ram_slots = ~19 pages
+    cfg.attn_budget_frac = 0.40f;  // budget_pages = ~32 > ram_slots! Previously truncated recent_pages!
+    cfg.max_budget_pages = 40;
+    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.nvme_slab_path = slab_path.c_str();
+    cfg.num_threads = 1;
+
+    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    CHECK(h != nullptr, "Test 25 create failed");
+
+    std::mt19937 rng(4105);
+    std::normal_distribution<float> nd(0.0f, 0.2f);
+    std::vector<float> K(static_cast<size_t>(T_pre) * n_kv * d);
+    std::vector<float> V(static_cast<size_t>(T_pre) * n_kv * d);
+    for (auto& x : K) x = nd(rng);
+    for (auto& x : V) x = 0.0f;
+
+    // Plant strong target in the VERY LAST complete page (page 79, recent window!) with V[3] = +13.0
+    {
+        int32_t tok = (num_pages - 1) * pt + 16;
+        for (int32_t kh = 0; kh < n_kv; ++kh) {
+            float* kp = K.data() + (static_cast<size_t>(tok) * n_kv + kh) * d;
+            float* vp = V.data() + (static_cast<size_t>(tok) * n_kv + kh) * d;
+            std::fill(kp, kp + d, 0.0f);
+            for (int32_t i = 0; i < 16; ++i) kp[i] = 4.5f;
+            vp[3] = 13.0f;
+        }
+    }
+
+    std::vector<float> Qpre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
+    std::vector<float> Opre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+    CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 25 prefill");
+
+    std::vector<float> Qdec(static_cast<size_t>(n_qh) * d, 0.0f);
+    for (int32_t qh = 0; qh < n_qh; ++qh) {
+        for (int32_t i = 0; i < 16; ++i) Qdec[static_cast<size_t>(qh) * d + i] = 4.5f;
+    }
+    std::vector<float> K1(static_cast<size_t>(n_kv) * d, 0.0f), V1(static_cast<size_t>(n_kv) * d, 0.0f), O1(static_cast<size_t>(n_qh) * d, 0.0f);
+    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, Qdec.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 25 decode");
+
+    float v3 = O1[3];
+    mneme_kv_destroy(h);
+    std::remove(slab_path.c_str());
+    std::cout << "[PASS] Test 25 (v4.1 Budget > RAM-Slots Safety, Hybrid NVMe): recent_page_v3=" << v3 << " (target +13.0)\n";
+    CHECK(v3 > 12.0f, "Recent page was truncated when budget_pages > ram_slots!");
+}
+
 int main() {
     test_quant_matvec_parity();
     test_quest_upper_bound_invariant();
@@ -1205,6 +1608,11 @@ int main() {
     test_v40_constant_budget_and_ram_cap();
     test_v40_freekv_cosine_guard();
     test_v40_attn_sinks_exact_parity();
-    std::cout << "\nALL 20 MNEME-KV v4.0 TESTS PASSED 100%!\n";
+    test_v41_per_head_min_cosine_guard();
+    test_v41_retrieval_head_protection_under_adaptive();
+    test_v41_coverage_auto_expansion_and_warning();
+    test_v41_hierarchical_64k_multi_needle_recall();
+    test_v41_budget_gt_ram_slots_preserves_recent();
+    std::cout << "\nALL 25 MNEME-KV v4.1 TESTS PASSED 100%!\n";
     return 0;
 }

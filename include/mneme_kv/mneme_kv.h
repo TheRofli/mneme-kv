@@ -88,6 +88,11 @@ typedef struct mneme_kv_config {
     int32_t max_ram_pages;              /* 0 = legacy ram_fraction*max_pages; >0 (e.g. 256) = HiSparse constant RAM LRU cap per layer/group */
     int32_t enable_hierarchical_quest;  /* 1 = 2-level 8-page Superblock coarse-to-fine Quest at >=16K (default 1); 0 = flat 1-level */
     float   reuse_cosine_thresh;        /* 0.0 = blind step_reuse; (0.5..0.99, e.g. 0.85) = FreeKV query-cosine guard forcing fresh Quest on focus shift */
+
+    /* ---- v4.1 extensions (Per-head retrieval protection, Twilight coverage auto-expansion & UB coverage telemetry) ---- */
+    float   coverage_target;            /* 0.0 = disabled; (0.5..0.995, e.g. 0.92) = target per-head Quest mass; triggers auto-expansion if under-covered */
+    int32_t expand_max_pages;           /* 0 = no auto-expansion past max_budget_pages; >budget (e.g. 192..256) = dynamic expansion cap for hard retrieval queries */
+    float   reuse_min_head_cosine;      /* 0.0 = auto (max(0.50, reuse_cosine_thresh - 0.20)); <0 = disable per-head min check; >0 = explicit min single-head cos */
 } mneme_kv_config_t;
 
 typedef struct mneme_kv_stats {
@@ -103,6 +108,13 @@ typedef struct mneme_kv_stats {
     double   total_attend_ms;
     double   total_io_wait_ms;
     int32_t  active_eviction_policy; /* 1=LRU, 2=S3-FIFO */
+
+    /* ---- v4.1 coverage & dynamic-budget telemetry (for agent harnesses & diagnostics) ---- */
+    uint64_t coverage_expansions;       /* sparse Quest steps that auto-expanded beyond budget_pages */
+    uint64_t coverage_warnings;         /* sparse Quest steps where worst-head uncovered mass remained above threshold */
+    double   last_uncovered_mass_mean;  /* last sparse step's mean uncovered Quest probability mass [0..1] */
+    double   last_uncovered_mass_worst; /* last sparse step's worst-head uncovered Quest probability mass [0..1] */
+    double   avg_selected_pages;        /* running average number of pages attended per sparse Quest step */
 } mneme_kv_stats_t;
 
 /* Populate config with v2.0 Pareto defaults (B=12.5%, R=20/80, alpha=0.25, b+1 co-fetch, cross-step async) */

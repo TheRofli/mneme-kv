@@ -39,6 +39,9 @@ MNEME_KV_API void mneme_kv_default_config(mneme_kv_config_t* cfg) {
     cfg->max_ram_pages              = 0;
     cfg->enable_hierarchical_quest  = 1;
     cfg->reuse_cosine_thresh        = 0.0f;
+    cfg->coverage_target            = 0.0f;
+    cfg->expand_max_pages           = 0;
+    cfg->reuse_min_head_cosine      = 0.0f;
 }
 
 MNEME_KV_API mneme_kv_handle_t* mneme_kv_create(const mneme_kv_config_t* cfg) {

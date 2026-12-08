@@ -172,6 +172,8 @@ void MnemeKVEngine::reset_stats() {
     int32_t pol = stats_.active_eviction_policy;
     std::memset(&stats_, 0, sizeof(stats_));
     stats_.active_eviction_policy = pol;
+    sparse_select_steps_ = 0;
+    sparse_select_pages_sum_ = 0;
 }
 
 int MnemeKVEngine::truncate(int32_t new_seq_len) {
@@ -465,7 +467,8 @@ int MnemeKVEngine::prefetch_next_from_q(int32_t next_layer, const float* q_hat_r
 
     update_auto_policy(next_layer, num_complete);
     int32_t budget_p = compute_budget_pages(num_complete);
-    quest_.select_pages_per_group(next_layer, num_complete, q_hat_rot_fp32, budget_p, inflight_selected_pages_, pool_.get());
+    const int32_t ram_cap_pf = hybrid_nvme_ ? pools_[next_layer][0].ram_slots : 0;
+    quest_.select_pages_per_group(next_layer, num_complete, q_hat_rot_fp32, budget_p, inflight_selected_pages_, pool_.get(), ram_cap_pf);
 
     const int32_t n_grp = cfg_.num_head_groups();
     inflight_slot_ids_.resize(n_grp);
@@ -475,8 +478,15 @@ int MnemeKVEngine::prefetch_next_from_q(int32_t next_layer, const float* q_hat_r
         auto& gp = pools_[next_layer][g];
         auto& sel = inflight_selected_pages_[g];
 
+        // Preserve sink + recent pages if sel somehow exceeds ram_slots (never chop off tail recent pages!)
         if (static_cast<int32_t>(sel.size()) > gp.ram_slots) {
-            sel.resize(gp.ram_slots);
+            int32_t keep_tail = std::min<int32_t>(cfg_.recent_pages, gp.ram_slots / 2);
+            int32_t keep_head = std::max<int32_t>(0, gp.ram_slots - keep_tail);
+            std::vector<int32_t> trimmed;
+            trimmed.reserve(gp.ram_slots);
+            for (int32_t i = 0; i < keep_head; ++i) trimmed.push_back(sel[i]);
+            for (size_t i = sel.size() - keep_tail; i < sel.size(); ++i) trimmed.push_back(sel[i]);
+            sel = std::move(trimmed);
         }
 
         gp.cache.set_batch_protected(sel);
@@ -644,7 +654,8 @@ int MnemeKVEngine::attend_layer(
             } else {
                 update_auto_policy(layer, num_complete);
                 int32_t bp = compute_budget_pages(num_complete);
-                quest_.select_pages_per_group(layer, num_complete, q_rot_fp32, bp, sel_pages, pool_.get());
+                const int32_t ram_cap_att = hybrid_nvme_ ? pools_[layer][0].ram_slots : 0;
+                quest_.select_pages_per_group(layer, num_complete, q_rot_fp32, bp, sel_pages, pool_.get(), ram_cap_att);
                 last_selected_pages_[layer] = sel_pages;
             }
 
@@ -654,7 +665,7 @@ int MnemeKVEngine::attend_layer(
                 auto& sp = sel_pages[g];
                 sel_slots[g].assign(sp.size(), -1);
 
-                if (dense_override && hybrid_nvme_ && num_complete > gp.ram_slots) {
+                if (hybrid_nvme_ && static_cast<int32_t>(sp.size()) > gp.ram_slots) {
                     for (size_t i = 0; i < sp.size(); ++i) {
                         int32_t sl = gp.cache.peek_slot(sp[i]);
                         if (sl >= 0) {
@@ -1073,8 +1084,14 @@ int MnemeKVEngine::step_batch_mt_impl(
                             !last_selected_pages_[layer].empty() &&
                             !last_selected_pages_[layer][0].empty();
                         if (can_reuse && cfg_.reuse_cosine_thresh > 0.0f) {
-                            can_reuse = last_quest_q_valid_[layer] != 0 &&
-                                query_cosine_similarity_avx2(q_last, last_quest_q_[layer].data(), n_qh, d) >= cfg_.reuse_cosine_thresh;
+                            if (last_quest_q_valid_[layer] != 0) {
+                                float mean_c = 0.0f, min_c = 0.0f;
+                                query_cosine_stats_avx2(q_last, last_quest_q_[layer].data(), n_qh, d, &mean_c, &min_c);
+                                can_reuse = (mean_c >= cfg_.reuse_cosine_thresh) &&
+                                            (cfg_.reuse_min_head_cosine <= 0.0f || min_c >= cfg_.reuse_min_head_cosine);
+                            } else {
+                                can_reuse = false;
+                            }
                         }
                         if (can_reuse) {
                             mt_reuse_step_ = true;
@@ -1186,12 +1203,22 @@ int MnemeKVEngine::step_batch_mt_impl(
                 } else if (mt_reuse_step_) {
                     mt_sel_pages_ = last_selected_pages_[layer];
                 } else if (mt_need_quest_) {
-                    quest_.finalize_select_mt(mt_prior_complete_, mt_budget_p_, mt_sel_pages_);
+                    const int32_t ram_cap = hybrid_nvme_ ? pools_[layer][0].ram_slots : 0;
+                    quest_.finalize_select_mt(mt_prior_complete_, mt_budget_p_, mt_sel_pages_, ram_cap);
+                    if (quest_.last_did_expand())  stats_.coverage_expansions += 1;
+                    if (quest_.last_cov_warning()) stats_.coverage_warnings   += 1;
+                    stats_.last_uncovered_mass_mean  = quest_.last_uncovered_mean();
+                    stats_.last_uncovered_mass_worst = quest_.last_uncovered_worst();
+                    if (!mt_sel_pages_.empty()) {
+                        sparse_select_steps_ += 1;
+                        sparse_select_pages_sum_ += static_cast<uint64_t>(mt_sel_pages_[0].size());
+                        stats_.avg_selected_pages = static_cast<double>(sparse_select_pages_sum_) / static_cast<double>(sparse_select_steps_);
+                    }
                     if (n_tokens >= 16) {
                         std::vector<std::vector<int32_t>> sel_first;
-                        quest_.select_pages_per_group(layer, mt_prior_complete_, q_rot_fp32, mt_budget_p_, sel_first, nullptr);
+                        quest_.select_pages_per_group(layer, mt_prior_complete_, q_rot_fp32, mt_budget_p_, sel_first, nullptr, ram_cap);
                         for (int32_t g = 0; g < n_grp; ++g) {
-                            int32_t cap = std::min(pools_[layer][g].ram_slots, mt_budget_p_);
+                            int32_t cap = std::min(pools_[layer][g].ram_slots, std::max(mt_budget_p_, cfg_.expand_max_pages));
                             std::vector<int32_t> merged;
                             merged.reserve(mt_sel_pages_[g].size() + sel_first[g].size());
                             size_t ia = 0, ib = 0;
@@ -1227,7 +1254,7 @@ int MnemeKVEngine::step_batch_mt_impl(
                     mt_sel_slots_[g].assign(sp.size(), -1);
 
                     const bool spill_temp = hybrid_nvme_ && static_cast<int32_t>(sp.size()) > gp.ram_slots;
-                    if ((mt_use_dense_ || mt_use_qsa_) && spill_temp) {
+                    if (spill_temp) {
                         for (size_t i = 0; i < sp.size(); ++i) {
                             int32_t sl = gp.cache.peek_slot(sp[i]);
                             if (sl >= 0) {
@@ -1456,14 +1483,32 @@ int MnemeKVEngine::step_batch_impl(
                     !last_selected_pages_[layer].empty() &&
                     !last_selected_pages_[layer][0].empty();
                 if (can_reuse && cfg_.reuse_cosine_thresh > 0.0f) {
-                    can_reuse = last_quest_q_valid_[layer] != 0 &&
-                        query_cosine_similarity_avx2(q_last, last_quest_q_[layer].data(), n_qh, d) >= cfg_.reuse_cosine_thresh;
+                    if (last_quest_q_valid_[layer] != 0) {
+                        float mean_c = 0.0f, min_c = 0.0f;
+                        query_cosine_stats_avx2(q_last, last_quest_q_[layer].data(), n_qh, d, &mean_c, &min_c);
+                        can_reuse = (mean_c >= cfg_.reuse_cosine_thresh) &&
+                                    (cfg_.reuse_min_head_cosine <= 0.0f || min_c >= cfg_.reuse_min_head_cosine);
+                    } else {
+                        can_reuse = false;
+                    }
                 }
                 if (can_reuse) {
                     sel_pages = last_selected_pages_[layer];
                     reuse_countdown_[layer] -= 1;
                 } else {
-                    quest_.select_pages_per_group(layer, prior_complete, q_last, bp, sel_pages, pool_.get());
+                    const int32_t ram_cap = hybrid_nvme_ ? pools_[layer][0].ram_slots : 0;
+                    quest_.select_pages_per_group(layer, prior_complete, q_last, bp, sel_pages, pool_.get(), ram_cap);
+                    if (prior_complete > bp) {
+                        if (quest_.last_did_expand())  stats_.coverage_expansions += 1;
+                        if (quest_.last_cov_warning()) stats_.coverage_warnings   += 1;
+                        stats_.last_uncovered_mass_mean  = quest_.last_uncovered_mean();
+                        stats_.last_uncovered_mass_worst = quest_.last_uncovered_worst();
+                        if (!sel_pages.empty()) {
+                            sparse_select_steps_ += 1;
+                            sparse_select_pages_sum_ += static_cast<uint64_t>(sel_pages[0].size());
+                            stats_.avg_selected_pages = static_cast<double>(sparse_select_pages_sum_) / static_cast<double>(sparse_select_steps_);
+                        }
+                    }
                     if (n_tokens <= 4 && prior_complete > bp) {
                         reuse_countdown_[layer] = cfg_.step_reuse_interval - 1;
                         last_quest_prior_complete_[layer] = prior_complete;
@@ -1476,9 +1521,9 @@ int MnemeKVEngine::step_batch_impl(
                     }
                     if (n_tokens >= 16) {
                         std::vector<std::vector<int32_t>> sel_first;
-                        quest_.select_pages_per_group(layer, prior_complete, q_rot_fp32, bp, sel_first, pool_.get());
+                        quest_.select_pages_per_group(layer, prior_complete, q_rot_fp32, bp, sel_first, pool_.get(), ram_cap);
                         for (int32_t g = 0; g < n_grp; ++g) {
-                            int32_t cap = std::min(pools_[layer][g].ram_slots, bp);
+                            int32_t cap = std::min(pools_[layer][g].ram_slots, std::max(bp, cfg_.expand_max_pages));
                             std::vector<int32_t> merged;
                             merged.reserve(sel_pages[g].size() + sel_first[g].size());
                             size_t ia = 0, ib = 0;
@@ -1510,7 +1555,7 @@ int MnemeKVEngine::step_batch_impl(
                 sel_slots[g].assign(sp.size(), -1);
 
                 const bool spill_temp = hybrid_nvme_ && static_cast<int32_t>(sp.size()) > gp.ram_slots;
-                if ((use_dense || use_qsa) && spill_temp) {
+                if (spill_temp) {
                     for (size_t i = 0; i < sp.size(); ++i) {
                         int32_t sl = gp.cache.peek_slot(sp[i]);
                         if (sl >= 0) {

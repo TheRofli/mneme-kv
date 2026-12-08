@@ -762,14 +762,21 @@ void quest_score_q8_page_list_avx2(
     }
 }
 
-float query_cosine_similarity_avx2(
+void query_cosine_stats_avx2(
     const float* q_cur,
     const float* q_prev,
     int32_t num_q_heads,
-    int32_t head_dim
+    int32_t head_dim,
+    float* out_mean_cos,
+    float* out_min_cos
 ) {
-    if (!q_cur || !q_prev || num_q_heads <= 0 || head_dim <= 0) return 0.0f;
+    if (!q_cur || !q_prev || num_q_heads <= 0 || head_dim <= 0) {
+        if (out_mean_cos) *out_mean_cos = 0.0f;
+        if (out_min_cos)  *out_min_cos  = 0.0f;
+        return;
+    }
     float cos_sum = 0.0f;
+    float cos_min = 1.0f;
     for (int32_t h = 0; h < num_q_heads; ++h) {
         const float* a = q_cur  + static_cast<size_t>(h) * head_dim;
         const float* b = q_prev + static_cast<size_t>(h) * head_dim;
@@ -793,11 +800,23 @@ float query_cosine_similarity_avx2(
             nb  += b[i] * b[i];
         }
         float denom = std::sqrt(na * nb);
-        if (denom > 1e-12f) {
-            cos_sum += dot / denom;
-        }
+        float c = (denom > 1e-12f) ? (dot / denom) : 0.0f;
+        cos_sum += c;
+        if (c < cos_min) cos_min = c;
     }
-    return cos_sum / static_cast<float>(num_q_heads);
+    if (out_mean_cos) *out_mean_cos = cos_sum / static_cast<float>(num_q_heads);
+    if (out_min_cos)  *out_min_cos  = cos_min;
+}
+
+float query_cosine_similarity_avx2(
+    const float* q_cur,
+    const float* q_prev,
+    int32_t num_q_heads,
+    int32_t head_dim
+) {
+    float mean_c = 0.0f;
+    query_cosine_stats_avx2(q_cur, q_prev, num_q_heads, head_dim, &mean_c, nullptr);
+    return mean_c;
 }
 
 void quest_softmax_accum_avx2(
@@ -850,6 +869,94 @@ void quest_softmax_accum_avx2(
         for (; j < num_pages; ++j) {
             dst_scores[j] += exp_buf[j] * inv_s;
         }
+    }
+}
+
+void quest_softmax_probs_accum_avx2(
+    float* logits_io,
+    const float* max_ls,
+    int32_t n_q,
+    int32_t num_pages,
+    float* dst_scores,
+    int32_t* out_top1_idx,
+    float*   out_top1_prob,
+    int32_t* out_top2_idx,
+    float*   out_top2_prob
+) {
+    const __m256 v_cut = _mm256_set1_ps(-20.0f);
+    for (int32_t q = 0; q < n_q; ++q) {
+        float* row = logits_io + static_cast<size_t>(q) * num_pages;
+        const float ml   = max_ls[q];
+        const __m256 v_ml = _mm256_set1_ps(ml);
+        __m256 v_sum = _mm256_setzero_ps();
+
+        // Pass 1: exp(logit - max_l) in-place into row[] + track top-2 raw exp peaks
+        int32_t p = 0;
+        for (; p + 8 <= num_pages; p += 8) {
+            __m256 vd = _mm256_sub_ps(_mm256_loadu_ps(row + p), v_ml);
+            __m256 vm = _mm256_cmp_ps(vd, v_cut, _CMP_GT_OQ);
+            __m256 ve = _mm256_and_ps(fast_exp_avx2(vd), vm);
+            _mm256_storeu_ps(row + p, ve);
+            v_sum = _mm256_add_ps(v_sum, ve);
+        }
+        float sum_e = hsum256(v_sum);
+        for (; p < num_pages; ++p) {
+            float diff = row[p] - ml;
+            float ev = (diff > -20.0f) ? fast_exp_scalar(diff) : 0.0f;
+            row[p] = ev;
+            sum_e += ev;
+        }
+
+        int32_t t1_idx = -1, t2_idx = -1;
+        float   t1_val = -1.0f, t2_val = -1.0f;
+        if (sum_e <= 0.0f) {
+            if (out_top1_idx)  out_top1_idx[q]  = -1;
+            if (out_top1_prob) out_top1_prob[q] = 0.0f;
+            if (out_top2_idx)  out_top2_idx[q]  = -1;
+            if (out_top2_prob) out_top2_prob[q] = 0.0f;
+            continue;
+        }
+
+        // Pass 2: normalize row[j] *= inv_s IN-PLACE, accumulate into dst_scores[j], and extract top-2 anchors
+        const float inv_s = 1.0f / sum_e;
+        const __m256 v_inv = _mm256_set1_ps(inv_s);
+        int32_t j = 0;
+        for (; j + 8 <= num_pages; j += 8) {
+            __m256 prob = _mm256_mul_ps(_mm256_loadu_ps(row + j), v_inv);
+            _mm256_storeu_ps(row + j, prob);
+            __m256 cur = _mm256_loadu_ps(dst_scores + j);
+            _mm256_storeu_ps(dst_scores + j, _mm256_add_ps(cur, prob));
+            // Quick SIMD gate: skip scalar top-2 check if all 8 probs <= current t2_val
+            if (out_top1_idx && _mm256_movemask_ps(_mm256_cmp_ps(prob, _mm256_set1_ps(t2_val), _CMP_GT_OQ)) != 0) {
+                alignas(32) float pv[8];
+                _mm256_store_ps(pv, prob);
+                for (int k = 0; k < 8; ++k) {
+                    if (pv[k] > t1_val) {
+                        t2_val = t1_val; t2_idx = t1_idx;
+                        t1_val = pv[k];  t1_idx = j + k;
+                    } else if (pv[k] > t2_val) {
+                        t2_val = pv[k];  t2_idx = j + k;
+                    }
+                }
+            }
+        }
+        for (; j < num_pages; ++j) {
+            float pv = row[j] * inv_s;
+            row[j] = pv;
+            dst_scores[j] += pv;
+            if (out_top1_idx) {
+                if (pv > t1_val) {
+                    t2_val = t1_val; t2_idx = t1_idx;
+                    t1_val = pv;     t1_idx = j;
+                } else if (pv > t2_val) {
+                    t2_val = pv;     t2_idx = j;
+                }
+            }
+        }
+        if (out_top1_idx)  out_top1_idx[q]  = t1_idx;
+        if (out_top1_prob) out_top1_prob[q] = (t1_idx >= 0) ? t1_val : 0.0f;
+        if (out_top2_idx)  out_top2_idx[q]  = t2_idx;
+        if (out_top2_prob) out_top2_prob[q] = (t2_idx >= 0) ? t2_val : 0.0f;
     }
 }
 

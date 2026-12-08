@@ -48,6 +48,9 @@ class MnemeKVConfig(ctypes.Structure):
         ("max_ram_pages", ctypes.c_int32),
         ("enable_hierarchical_quest", ctypes.c_int32),
         ("reuse_cosine_thresh", ctypes.c_float),
+        ("coverage_target", ctypes.c_float),
+        ("expand_max_pages", ctypes.c_int32),
+        ("reuse_min_head_cosine", ctypes.c_float),
     ]
 
 
@@ -65,6 +68,11 @@ class MnemeKVStats(ctypes.Structure):
         ("total_attend_ms", ctypes.c_double),
         ("total_io_wait_ms", ctypes.c_double),
         ("active_eviction_policy", ctypes.c_int32),
+        ("coverage_expansions", ctypes.c_uint64),
+        ("coverage_warnings", ctypes.c_uint64),
+        ("last_uncovered_mass_mean", ctypes.c_double),
+        ("last_uncovered_mass_worst", ctypes.c_double),
+        ("avg_selected_pages", ctypes.c_double),
     ]
 
 

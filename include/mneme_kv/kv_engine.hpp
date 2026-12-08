@@ -270,6 +270,8 @@ private:
     std::chrono::steady_clock::time_point mt_ta0_;
 
     mneme_kv_stats_t stats_{};
+    uint64_t sparse_select_steps_ = 0;
+    uint64_t sparse_select_pages_sum_ = 0;
 };
 
 } // namespace mneme_kv

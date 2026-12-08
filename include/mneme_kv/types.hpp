@@ -75,6 +75,11 @@ struct EngineConfig {
     bool    enable_hierarchical_quest = true;// 2-level 8-page Superblock coarse-to-fine Quest at >=16K
     float   reuse_cosine_thresh = 0.0f;      // 0.0 = blind reuse; (0.5..0.99) = FreeKV query-cosine guard
 
+    // v4.1 per-head retrieval protection, Twilight coverage auto-expansion & per-head min cosine guard
+    float   coverage_target = 0.0f;          // 0.0 = disabled; (0.5..0.995) = target per-head Quest mass for auto-expansion
+    int32_t expand_max_pages = 0;            // 0 = disabled; >max_budget_pages = dynamic cap on hard retrieval steps
+    float   reuse_min_head_cosine = 0.0f;    // resolved min single-head cosine threshold (0.0 = disabled)
+
     int32_t hidden_size() const { return num_q_heads * head_dim; }
     int32_t gqa_group_size() const { return num_q_heads / num_kv_heads; }
     int32_t num_head_groups() const { return num_kv_heads / head_group_size; }
@@ -159,6 +164,17 @@ struct EngineConfig {
         e.max_ram_pages    = (c.max_ram_pages > 0) ? c.max_ram_pages : 0;
         e.enable_hierarchical_quest = (c.enable_hierarchical_quest != 0);
         e.reuse_cosine_thresh = (c.reuse_cosine_thresh >= 0.50f && c.reuse_cosine_thresh <= 0.995f) ? c.reuse_cosine_thresh : 0.0f;
+        e.coverage_target = (c.coverage_target >= 0.50f && c.coverage_target <= 0.995f) ? c.coverage_target : 0.0f;
+        e.expand_max_pages = (c.expand_max_pages > 0) ? c.expand_max_pages : 0;
+        if (c.reuse_min_head_cosine < 0.0f) {
+            e.reuse_min_head_cosine = 0.0f; // explicitly disabled
+        } else if (c.reuse_min_head_cosine > 0.0f && c.reuse_min_head_cosine <= 0.995f) {
+            e.reuse_min_head_cosine = c.reuse_min_head_cosine;
+        } else if (e.reuse_cosine_thresh > 0.0f) {
+            e.reuse_min_head_cosine = std::max(0.50f, e.reuse_cosine_thresh - 0.20f);
+        } else {
+            e.reuse_min_head_cosine = 0.0f;
+        }
         return e;
     }
 };
