@@ -2110,4 +2110,65 @@ void sparse_gqa_attend_group_avx2(
     }
 }
 
+// v4.2 Normalized Fast Walsh-Hadamard Transform (AVX2 accelerated for d = 32, 64, 128, 256, 512)
+void walsh_hadamard_rows_fp32(const float* src, float* dst, int32_t n_rows, int32_t d) {
+    if (n_rows <= 0 || d < 32 || (d & (d - 1)) != 0 || d > 512) return;
+    const float inv_sqrt_d = 1.0f / std::sqrt(static_cast<float>(d));
+    const __m256 vscale = _mm256_set1_ps(inv_sqrt_d);
+
+    for (int32_t r = 0; r < n_rows; ++r) {
+        const float* sp = src + static_cast<size_t>(r) * d;
+        float*       dp = dst + static_cast<size_t>(r) * d;
+        if (dp != sp) {
+            std::memcpy(dp, sp, static_cast<size_t>(d) * sizeof(float));
+        }
+
+        // Stages len = 1, 2, 4 inside 8-wide AVX2 lanes (register-only shuffles!)
+        for (int32_t i = 0; i < d; i += 8) {
+            __m256 x = _mm256_loadu_ps(dp + i);
+            // Stage 1 (pairs: [0+1, 0-1, 2+3, 2-3, ...])
+            __m256 even1 = _mm256_moveldup_ps(x);
+            __m256 odd1  = _mm256_movehdup_ps(x);
+            __m256 sum1  = _mm256_add_ps(even1, odd1);
+            __m256 dif1  = _mm256_sub_ps(even1, odd1);
+            x = _mm256_blend_ps(sum1, dif1, 0xAA);
+
+            // Stage 2 (stride 2: [0+2, 1+3, 0-2, 1-3, ...])
+            __m256 lo2 = _mm256_permute_ps(x, 0x44); // [0,1,0,1 | 4,5,4,5]
+            __m256 hi2 = _mm256_permute_ps(x, 0xEE); // [2,3,2,3 | 6,7,6,7]
+            __m256 sum2 = _mm256_add_ps(lo2, hi2);
+            __m256 dif2 = _mm256_sub_ps(lo2, hi2);
+            x = _mm256_blend_ps(sum2, dif2, 0xCC);
+
+            // Stage 4 (cross 128-bit lane: [lo+hi | lo-hi])
+            __m128 lo4 = _mm256_castps256_ps128(x);
+            __m128 hi4 = _mm256_extractf128_ps(x, 1);
+            __m128 s4  = _mm_add_ps(lo4, hi4);
+            __m128 d4  = _mm_sub_ps(lo4, hi4);
+            x = _mm256_insertf128_ps(_mm256_castps128_ps256(s4), d4, 1);
+            _mm256_storeu_ps(dp + i, x);
+        }
+
+        // Stages len = 8, 16, ..., d/2 (pure 8-wide AVX2 add/sub butterflies)
+        for (int32_t len = 8; len < d; len <<= 1) {
+            const int32_t step = len << 1;
+            const bool last_stage = (step == d);
+            for (int32_t i = 0; i < d; i += step) {
+                for (int32_t j = 0; j < len; j += 8) {
+                    __m256 a = _mm256_loadu_ps(dp + i + j);
+                    __m256 b = _mm256_loadu_ps(dp + i + j + len);
+                    __m256 s = _mm256_add_ps(a, b);
+                    __m256 t = _mm256_sub_ps(a, b);
+                    if (last_stage) {
+                        s = _mm256_mul_ps(s, vscale);
+                        t = _mm256_mul_ps(t, vscale);
+                    }
+                    _mm256_storeu_ps(dp + i + j, s);
+                    _mm256_storeu_ps(dp + i + j + len, t);
+                }
+            }
+        }
+    }
+}
+
 } // namespace mneme_kv

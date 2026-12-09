@@ -1051,12 +1051,26 @@ int MnemeKVEngine::step_batch_mt_impl(
         }
 
         if (mt_rc_ == 0) {
+            const size_t total_q_elems  = static_cast<size_t>(n_tokens) * q_tok_stride;
             const size_t total_kv_elems = static_cast<size_t>(n_tokens) * kv_tok_stride;
             if (batch_k16_.size() < total_kv_elems) batch_k16_.resize(total_kv_elems);
             if (batch_v16_.size() < total_kv_elems) batch_v16_.resize(total_kv_elems);
-            fp32_to_fp16_vec(k_rot_fp32, batch_k16_.data(), static_cast<int32_t>(total_kv_elems));
-            fp32_to_fp16_vec(v_fp32,     batch_v16_.data(), static_cast<int32_t>(total_kv_elems));
+            const float* k_src = k_rot_fp32;
+            const float* v_src = v_fp32;
+            if (cfg_.enable_hadamard) {
+                if (had_q_.size() < total_q_elems)  had_q_.resize(total_q_elems);
+                if (had_k_.size() < total_kv_elems) had_k_.resize(total_kv_elems);
+                if (had_v_.size() < total_kv_elems) had_v_.resize(total_kv_elems);
+                walsh_hadamard_rows_fp32(q_rot_fp32, had_q_.data(), n_tokens * n_qh, d);
+                walsh_hadamard_rows_fp32(k_rot_fp32, had_k_.data(), n_tokens * n_kv, d);
+                walsh_hadamard_rows_fp32(v_fp32,     had_v_.data(), n_tokens * n_kv, d);
+                k_src = had_k_.data();
+                v_src = had_v_.data();
+            }
+            fp32_to_fp16_vec(k_src, batch_k16_.data(), static_cast<int32_t>(total_kv_elems));
+            fp32_to_fp16_vec(v_src, batch_v16_.data(), static_cast<int32_t>(total_kv_elems));
 
+            const float* q_eff_p0 = cfg_.enable_hadamard ? had_q_.data() : q_rot_fp32;
             mt_prior_complete_ = pos0 / pt;
             mt_prior_tail_     = pos0 % pt;
             mt_use_dense_      = (dense_threshold > 0 && (pos0 + n_tokens) <= dense_threshold);
@@ -1075,7 +1089,7 @@ int MnemeKVEngine::step_batch_mt_impl(
                     update_auto_policy(layer, mt_prior_complete_);
                     mt_budget_p_ = compute_budget_pages(mt_prior_complete_);
                     if (mt_prior_complete_ > mt_budget_p_) {
-                        const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
+                        const float* q_last = q_eff_p0 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
                         bool can_reuse =
                             cfg_.step_reuse_interval > 1 &&
                             n_tokens <= 4 &&
@@ -1216,7 +1230,7 @@ int MnemeKVEngine::step_batch_mt_impl(
                     }
                     if (n_tokens >= 16) {
                         std::vector<std::vector<int32_t>> sel_first;
-                        quest_.select_pages_per_group(layer, mt_prior_complete_, q_rot_fp32, mt_budget_p_, sel_first, nullptr, ram_cap);
+                        quest_.select_pages_per_group(layer, mt_prior_complete_, cfg_.enable_hadamard ? had_q_.data() : q_rot_fp32, mt_budget_p_, sel_first, nullptr, ram_cap);
                         for (int32_t g = 0; g < n_grp; ++g) {
                             int32_t cap = std::min(pools_[layer][g].ram_slots, std::max(mt_budget_p_, cfg_.expand_max_pages));
                             std::vector<int32_t> merged;
@@ -1317,8 +1331,20 @@ int MnemeKVEngine::step_batch_mt_impl(
     mt_barrier_.wait(nth);
 
     // ---- Phase 3 (ALL nth threads): Parallel GQA sparse attention ----
-    run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, mt_group_spans_, attn_sinks_fp32, ith, nth);
+    const float* q_eff_mt = cfg_.enable_hadamard ? had_q_.data() : q_rot_fp32;
+    run_attend_worker(n_tokens, q_eff_mt, out_fp32, kq_scale, mt_group_spans_, attn_sinks_fp32, ith, nth);
     mt_barrier_.wait(nth);
+
+    // v4.2 Inverse Walsh-Hadamard transform on attention output (parallel across nth threads, H^-1 == H!)
+    if (cfg_.enable_hadamard) {
+        const int32_t total_out_rows = n_tokens * n_qh;
+        const int32_t r0 = (total_out_rows * ith) / nth;
+        const int32_t r1 = (total_out_rows * (ith + 1)) / nth;
+        if (r1 > r0) {
+            float* op = out_fp32 + static_cast<size_t>(r0) * d;
+            walsh_hadamard_rows_fp32(op, op, r1 - r0, d);
+        }
+    }
 
     // ---- Phase 4 (ith == 0): Commit tokens, free temp buffers, launch async prefetch ----
     if (ith == 0) {
@@ -1381,11 +1407,26 @@ int MnemeKVEngine::step_batch_impl(
     const size_t q_tok_stride  = static_cast<size_t>(n_qh) * d;
     const size_t kv_tok_stride = static_cast<size_t>(n_kv) * d;
 
+    const size_t total_q_elems  = static_cast<size_t>(n_tokens) * q_tok_stride;
     const size_t total_kv_elems = static_cast<size_t>(n_tokens) * kv_tok_stride;
     if (batch_k16_.size() < total_kv_elems) batch_k16_.resize(total_kv_elems);
     if (batch_v16_.size() < total_kv_elems) batch_v16_.resize(total_kv_elems);
-    fp32_to_fp16_vec(k_rot_fp32, batch_k16_.data(), static_cast<int32_t>(total_kv_elems));
-    fp32_to_fp16_vec(v_fp32,     batch_v16_.data(), static_cast<int32_t>(total_kv_elems));
+    const float* q_eff = q_rot_fp32;
+    const float* k_src = k_rot_fp32;
+    const float* v_src = v_fp32;
+    if (cfg_.enable_hadamard) {
+        if (had_q_.size() < total_q_elems)  had_q_.resize(total_q_elems);
+        if (had_k_.size() < total_kv_elems) had_k_.resize(total_kv_elems);
+        if (had_v_.size() < total_kv_elems) had_v_.resize(total_kv_elems);
+        walsh_hadamard_rows_fp32(q_rot_fp32, had_q_.data(), n_tokens * n_qh, d);
+        walsh_hadamard_rows_fp32(k_rot_fp32, had_k_.data(), n_tokens * n_kv, d);
+        walsh_hadamard_rows_fp32(v_fp32,     had_v_.data(), n_tokens * n_kv, d);
+        q_eff = had_q_.data();
+        k_src = had_k_.data();
+        v_src = had_v_.data();
+    }
+    fp32_to_fp16_vec(k_src, batch_k16_.data(), static_cast<int32_t>(total_kv_elems));
+    fp32_to_fp16_vec(v_src, batch_v16_.data(), static_cast<int32_t>(total_kv_elems));
 
     const int32_t prior_complete = pos0 / pt;
     const int32_t prior_tail     = pos0 % pt;
@@ -1473,7 +1514,7 @@ int MnemeKVEngine::step_batch_impl(
             } else {
                 update_auto_policy(layer, prior_complete);
                 int32_t bp = compute_budget_pages(prior_complete);
-                const float* q_last = q_rot_fp32 + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
+                const float* q_last = q_eff + static_cast<size_t>(n_tokens - 1) * q_tok_stride;
                 bool can_reuse =
                     cfg_.step_reuse_interval > 1 &&
                     n_tokens <= 4 &&
@@ -1521,7 +1562,7 @@ int MnemeKVEngine::step_batch_impl(
                     }
                     if (n_tokens >= 16) {
                         std::vector<std::vector<int32_t>> sel_first;
-                        quest_.select_pages_per_group(layer, prior_complete, q_rot_fp32, bp, sel_first, pool_.get(), ram_cap);
+                        quest_.select_pages_per_group(layer, prior_complete, q_eff, bp, sel_first, pool_.get(), ram_cap);
                         for (int32_t g = 0; g < n_grp; ++g) {
                             int32_t cap = std::min(pools_[layer][g].ram_slots, std::max(bp, cfg_.expand_max_pages));
                             std::vector<int32_t> merged;
@@ -1621,11 +1662,14 @@ int MnemeKVEngine::step_batch_impl(
     if (n_thr > 1) {
         pool_->parallel_for(n_thr, [&](int32_t t0, int32_t t1) {
             for (int32_t t = t0; t < t1; ++t) {
-                run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, group_spans, attn_sinks_fp32, t, n_thr);
+                run_attend_worker(n_tokens, q_eff, out_fp32, kq_scale, group_spans, attn_sinks_fp32, t, n_thr);
             }
         });
     } else {
-        run_attend_worker(n_tokens, q_rot_fp32, out_fp32, kq_scale, group_spans, attn_sinks_fp32, 0, 1);
+        run_attend_worker(n_tokens, q_eff, out_fp32, kq_scale, group_spans, attn_sinks_fp32, 0, 1);
+    }
+    if (cfg_.enable_hadamard) {
+        walsh_hadamard_rows_fp32(out_fp32, out_fp32, n_tokens * n_qh, d);
     }
 
     auto ta1 = std::chrono::steady_clock::now();
@@ -1650,6 +1694,119 @@ int MnemeKVEngine::step_batch_impl(
     }
 
     return 0;
+}
+
+
+// =====================================================================================================================
+// step26: persistent KV state for prefix snapshots (llama-server slot save/restore, mnemo-gateway).
+// Format v1 (little-endian): StateHeader, then per layer: int32 seq_len, per group: complete pages (chunk bytes each)
+// [+ tail page if seq_len % page_tokens], then QuestIndex::export_layer(n_pages).
+// =====================================================================================================================
+namespace {
+struct StateHeader {
+    char     magic[4];      // "MNKV"
+    uint32_t version;       // 1
+    int32_t  num_layers, num_q_heads, num_kv_heads, head_dim, page_tokens, head_group_size, kv_quant_mode, hadamard;
+    uint64_t chunk_bytes;
+    int32_t  max_seq_len, reserved;
+};
+template <class T> inline void put(std::vector<uint8_t>& o, const T& v) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(&v); o.insert(o.end(), p, p + sizeof(T));
+}
+}
+
+int MnemeKVEngine::save_state(std::vector<uint8_t>& out) {
+    if (!valid_) return -1;
+    drain_inflight_reads();
+    StateHeader h{};
+    std::memcpy(h.magic, "MNKV", 4); h.version = 1;
+    h.num_layers = cfg_.num_layers; h.num_q_heads = cfg_.num_q_heads; h.num_kv_heads = cfg_.num_kv_heads;
+    h.head_dim = cfg_.head_dim; h.page_tokens = cfg_.page_tokens; h.head_group_size = cfg_.head_group_size;
+    h.kv_quant_mode = cfg_.kv_quant_mode; h.hadamard = cfg_.enable_hadamard ? 1 : 0;
+    h.chunk_bytes = chunk_disk_bytes_; h.max_seq_len = cfg_.max_seq_len;
+    put(out, h);
+    const int32_t pt = cfg_.page_tokens, n_grp = cfg_.num_head_groups();
+    uint8_t* stage = nullptr; size_t stage_pages = 0;
+    for (int32_t L = 0; L < cfg_.num_layers; ++L) {
+        const int32_t sl = seq_len_[L];
+        put(out, sl);
+        const int32_t n_complete = sl / pt;
+        const bool has_tail = (sl % pt) != 0;
+        for (int32_t g = 0; g < n_grp; ++g) {
+            auto& gp = pools_[L][g];
+            // batch-read pages that live only on the NVMe slab
+            std::vector<int32_t> miss;
+            for (int32_t p = 0; p < n_complete; ++p) if (gp.cache.peek_slot(p) < 0) miss.push_back(p);
+            if (!miss.empty()) {
+                if (!hybrid_nvme_) { if (stage) NvmeAsyncStore::aligned_free_4k(stage); return -3; }
+                if (miss.size() > stage_pages) {
+                    if (stage) NvmeAsyncStore::aligned_free_4k(stage);
+                    stage = static_cast<uint8_t*>(NvmeAsyncStore::aligned_alloc_4k(miss.size() * chunk_disk_bytes_));
+                    stage_pages = miss.size();
+                }
+                std::vector<NvmeAsyncStore::ReadReq> reqs;
+                for (size_t i = 0; i < miss.size(); ++i) {
+                    if (!gp.on_disk[miss[i]]) { NvmeAsyncStore::aligned_free_4k(stage); return -4; }
+                    reqs.push_back({disk_chunk_index(L, g, miss[i]) * static_cast<uint64_t>(chunk_disk_bytes_), stage + i * chunk_disk_bytes_});
+                }
+                if (!nvme_.read_batch_sync(reqs)) { NvmeAsyncStore::aligned_free_4k(stage); return -5; }
+            }
+            size_t mi = 0;
+            for (int32_t p = 0; p < n_complete; ++p) {
+                const int32_t s = gp.cache.peek_slot(p);
+                const uint8_t* src = (s >= 0) ? slot_ptr(gp, s) : (stage + (mi++) * chunk_disk_bytes_);
+                out.insert(out.end(), src, src + chunk_disk_bytes_);
+            }
+            if (has_tail) out.insert(out.end(), tail_pages_[L][g], tail_pages_[L][g] + chunk_disk_bytes_);
+        }
+        quest_.export_layer(L, n_complete + (has_tail ? 1 : 0), out);
+    }
+    if (stage) NvmeAsyncStore::aligned_free_4k(stage);
+    return 0;
+}
+
+int MnemeKVEngine::load_state(const uint8_t* data, size_t size) {
+    if (!valid_) return -1;
+    if (size < sizeof(StateHeader)) return -2;
+    StateHeader h{};
+    std::memcpy(&h, data, sizeof(h));
+    if (std::memcmp(h.magic, "MNKV", 4) != 0 || h.version != 1) return -2;
+    if (h.num_layers != cfg_.num_layers || h.num_q_heads != cfg_.num_q_heads || h.num_kv_heads != cfg_.num_kv_heads ||
+        h.head_dim != cfg_.head_dim || h.page_tokens != cfg_.page_tokens || h.head_group_size != cfg_.head_group_size ||
+        h.kv_quant_mode != cfg_.kv_quant_mode || h.hadamard != (cfg_.enable_hadamard ? 1 : 0) ||
+        h.chunk_bytes != chunk_disk_bytes_) {
+        return -6;  // snapshot produced with an incompatible KV configuration
+    }
+    reset();
+    const uint8_t* p = data + sizeof(h);
+    const uint8_t* end = data + size;
+    const int32_t pt = cfg_.page_tokens, n_grp = cfg_.num_head_groups();
+    for (int32_t L = 0; L < cfg_.num_layers; ++L) {
+        if (p + sizeof(int32_t) > end) { reset(); return -7; }
+        int32_t sl; std::memcpy(&sl, p, sizeof(sl)); p += sizeof(sl);
+        if (sl < 0 || sl > cfg_.max_seq_len) { reset(); return -8; }
+        const int32_t n_complete = sl / pt;
+        const bool has_tail = (sl % pt) != 0;
+        const size_t need = static_cast<size_t>(n_grp) * (static_cast<size_t>(n_complete) + (has_tail ? 1 : 0)) * chunk_disk_bytes_;
+        if (p + need > end) { reset(); return -9; }
+        for (int32_t g = 0; g < n_grp; ++g) {
+            auto& gp = pools_[L][g];
+            for (int32_t pg = 0; pg < n_complete; ++pg) {
+                const int32_t aged_out = pg - cfg_.recent_pages;   // same pin/unpin order as append_token_fp16
+                if (aged_out >= cfg_.sink_pages) gp.cache.unpin_page(aged_out);
+                auto ins = gp.cache.pin_page(pg);
+                if (ins.evicted) flush_page_if_needed(L, g, ins.evicted_page_id, ins.slot_id);
+                std::memcpy(slot_ptr(gp, ins.slot_id), p, chunk_disk_bytes_);
+                p += chunk_disk_bytes_;
+            }
+            if (has_tail) { std::memcpy(tail_pages_[L][g], p, chunk_disk_bytes_); p += chunk_disk_bytes_; }
+        }
+        const int32_t n_pages = n_complete + (has_tail ? 1 : 0);
+        if (p + quest_.layer_export_bytes(n_pages) > end) { reset(); return -10; }
+        p += quest_.import_layer(L, n_pages, n_complete, p);
+        seq_len_[L] = sl;
+    }
+    return (p == end) ? 0 : -11;
 }
 
 } // namespace mneme_kv

@@ -12,11 +12,22 @@
 <p align="center">
   <a href="https://github.com/TheRofli/mneme-kv/releases/latest"><img src="https://img.shields.io/badge/RELEASE-v4.1.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Release v4.1.0" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-18D860?style=for-the-badge&labelColor=111015" alt="Pure CPU" />
-  <img src="https://img.shields.io/badge/TESTS-25%2F25%20PASS-FFB800?style=for-the-badge&labelColor=111015" alt="25/25 Tests" />
+  <img src="https://img.shields.io/badge/TESTS-27%2F27%20PASS-FFB800?style=for-the-badge&labelColor=111015" alt="27/27 Tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
 
 **Free, open source, pure CPU (no GPU needed).** Caps active KV RAM to `≤256` hot pages and streams cold pages from NVMe via Direct I/O — powering [`TheRofli/mnemonic v6.4`](https://github.com/TheRofli/mnemonic) and standalone C99 / `llama.cpp` apps.
+
+## New on `main` (v4.2, not yet a binary release)
+
+- **Persistent KV state:** `mneme_kv_save_state` / `mneme_kv_load_state` serialize every layer (RAM pages, pages already
+  evicted to the NVMe slab, the partial tail page and the Quest index) and restore it bit-exactly into a fresh engine,
+  also with another slab file. Incompatible snapshots are rejected, never half-loaded. In `mnemonic` this backs
+  llama-server slot save/restore and its NVMe prompt-cache tier: a 15.9K-token agent prefix is restored in ~0.2 s, and a
+  new Codex CLI session after an engine restart starts in 2.9 s instead of 105 s.
+- **Walsh-Hadamard K/V rotation** (`enable_hadamard`, power-of-two `head_dim`): orthogonal, self-inverse FWHT on
+  Q/K/V and the output, smooths channel outliers before `K8V4` quantization without changing exact attention.
+- Tests 26-27 cover both (`FP16`, `Q8_0` and `K8V4+Hadamard`, RAM-only and RAM+NVMe).
 
 ## Profiles
 
@@ -132,6 +143,11 @@ cfg.nvme_slab_path            = "D:\\kv_slab.bin";
 mneme_kv_handle_t* kv         = mneme_kv_create(&cfg);
 
 mneme_kv_step_batch_mt_fp32(kv, layer, pos0, n_tokens, q, k, v, out, kq_scale, 2048, ith, nth);
+
+void* snap; size_t snap_size;                       // v4.2: persist and restore the whole cache
+mneme_kv_save_state(kv, &snap, &snap_size);         // write snap to disk, restart, then:
+mneme_kv_load_state(kv, snap, snap_size);           // bit-exact; 0 on success
+mneme_kv_free_buffer(snap);
 mneme_kv_destroy(kv);
 ```
 

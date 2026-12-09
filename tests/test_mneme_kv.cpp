@@ -1,6 +1,7 @@
 // test_mneme_kv.cpp — Unit + Numeric Parity + Real Windows OVERLAPPED NVMe Integrity Tests
 #include "mneme_kv/mneme_kv.h"
 #include "mneme_kv/kv_engine.hpp"
+#include "mneme_kv/avx2_kernels.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1588,6 +1589,120 @@ static void test_v41_budget_gt_ram_slots_preserves_recent() {
     CHECK(v3 > 12.0f, "Recent page was truncated when budget_pages > ram_slots!");
 }
 
+// Test 26 (v4.2): normalized Walsh-Hadamard rotation is orthogonal and self-inverse (H*H = I), and an engine with
+// enable_hadamard gives the same attention output as without it (the rotation cancels in Q.K and in the output).
+static void test_v42_hadamard_rotation() {
+    std::mt19937 rng(4242);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    for (int32_t d : {32, 64, 128, 256}) {
+        std::vector<float> x(3 * d), y(3 * d), z(3 * d);
+        for (float& v : x) v = nd(rng);
+        walsh_hadamard_rows_fp32(x.data(), y.data(), 3, d);
+        walsh_hadamard_rows_fp32(y.data(), z.data(), 3, d);
+        double max_inv = 0.0, n_x = 0.0, n_y = 0.0;
+        for (int32_t i = 0; i < 3 * d; ++i) {
+            max_inv = std::max<double>(max_inv, std::fabs(z[i] - x[i]));
+            n_x += double(x[i]) * x[i]; n_y += double(y[i]) * y[i];
+        }
+        CHECK(max_inv < 1e-4, "Hadamard is not self-inverse");
+        CHECK(std::fabs(n_x - n_y) / n_x < 1e-5, "Hadamard does not preserve the norm");
+    }
+
+    const int32_t T = 96, n_qh = 8, n_kv = 2, d = 64;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+    std::vector<float> Q(T * n_qh * d), K(T * n_kv * d), V(T * n_kv * d);
+    for (float& v : Q) v = nd(rng) * 0.5f;
+    for (float& v : K) v = nd(rng) * 0.5f;
+    for (float& v : V) v = nd(rng) * 0.5f;
+    mneme_kv_config_t cfg;
+    mneme_kv_default_config(&cfg);
+    cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv; cfg.head_dim = d; cfg.page_tokens = 16;
+    cfg.max_seq_len = 128; cfg.head_group_size = 2; cfg.ram_fraction = 1.0f; cfg.num_threads = 1;
+    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    mneme_kv_config_t cfg_h = cfg; cfg_h.enable_hadamard = 1;
+    mneme_kv_handle_t* a = mneme_kv_create(&cfg);
+    mneme_kv_handle_t* b = mneme_kv_create(&cfg_h);
+    CHECK(a && b, "hadamard handles");
+    std::vector<float> oa(T * n_qh * d), ob(T * n_qh * d);
+    CHECK(mneme_kv_step_batch_fp32(a, 0, 0, T, Q.data(), K.data(), V.data(), oa.data(), kq_scale, 512) == 0, "plain step");
+    CHECK(mneme_kv_step_batch_fp32(b, 0, 0, T, Q.data(), K.data(), V.data(), ob.data(), kq_scale, 512) == 0, "hadamard step");
+    double max_diff = 0.0;
+    for (size_t i = 0; i < oa.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(oa[i] - ob[i]));
+    mneme_kv_destroy(a); mneme_kv_destroy(b);
+    std::cout << "[PASS] Test 26 (v4.2 Walsh-Hadamard: self-inverse, norm-preserving, attention-invariant): max_diff=" << max_diff << "\n";
+    CHECK(max_diff < 5e-3, "Hadamard-rotated attention diverged beyond FP16 rounding");
+}
+
+// Test 27 (v4.2): persistent state. save_state -> load_state into a fresh engine (other slab file) restores every layer
+// bit-exactly: continuing generation on the restored engine equals continuing on the original. Covers RAM pages,
+// pages evicted to the NVMe slab, a partial tail page and the Quest index; FP16, Q8_0 and K8V4 (+Hadamard).
+static void test_v42_state_save_load_roundtrip() {
+    std::mt19937 rng(2612);
+    std::normal_distribution<float> nd(0.0f, 0.4f);
+    const int32_t L = 2, T_pre = 150, T_cont = 24, n_qh = 8, n_kv = 2, d = 64;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+    std::vector<float> Qp(T_pre * n_qh * d), Kp(T_pre * n_kv * d), Vp(T_pre * n_kv * d);
+    std::vector<float> Qc(T_cont * n_qh * d), Kc(T_cont * n_kv * d), Vc(T_cont * n_kv * d);
+    for (std::vector<float>* vec : {&Qp, &Kp, &Vp, &Qc, &Kc, &Vc}) {
+        for (float& v : *vec) v = nd(rng);
+    }
+
+    struct Mode { int32_t quant; int32_t had; float ram; const char* name; };
+    const Mode modes[] = {
+        {MNEME_KV_QUANT_FP16, 0, 1.00f, "FP16 RAM"},
+        {MNEME_KV_QUANT_Q8_0, 0, 0.25f, "Q8_0 RAM+NVMe"},
+        {MNEME_KV_QUANT_K8V4, 1, 0.25f, "K8V4+Hadamard RAM+NVMe"},
+    };
+    for (const Mode& m : modes) {
+        std::string slab_a = "test_mneme_kv_state_a.bin", slab_b = "test_mneme_kv_state_b.bin";
+        mneme_kv_config_t cfg;
+        mneme_kv_default_config(&cfg);
+        cfg.num_layers = L; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv; cfg.head_dim = d; cfg.page_tokens = 16;
+        cfg.max_seq_len = 256; cfg.head_group_size = 2; cfg.ram_fraction = m.ram; cfg.sink_pages = 1; cfg.recent_pages = 1;
+        cfg.num_threads = 2; cfg.kv_quant_mode = m.quant; cfg.enable_hadamard = m.had;
+        mneme_kv_config_t cfg_a = cfg, cfg_b = cfg;
+        cfg_a.nvme_slab_path = m.ram < 1.0f ? slab_a.c_str() : nullptr;
+        cfg_b.nvme_slab_path = m.ram < 1.0f ? slab_b.c_str() : nullptr;
+        {
+            mneme_kv_handle_t* a = mneme_kv_create(&cfg_a);
+            mneme_kv_handle_t* b = mneme_kv_create(&cfg_b);
+            CHECK(a && b, "state handles");
+            std::vector<float> scratch(T_pre * n_qh * d);
+            for (int32_t l = 0; l < L; ++l) {
+                CHECK(mneme_kv_step_batch_fp32(a, l, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), scratch.data(), kq_scale, 512) == 0, "prefill");
+            }
+            void* buf = nullptr; size_t size = 0;
+            CHECK(mneme_kv_save_state(a, &buf, &size) == 0 && buf && size > 0, "save_state");
+            CHECK(mneme_kv_load_state(b, buf, size) == 0, "load_state");
+            for (int32_t l = 0; l < L; ++l) CHECK(mneme_kv_seq_len(b, l) == T_pre, "restored seq_len");
+
+            double max_diff = 0.0;
+            std::vector<float> oa(T_cont * n_qh * d), ob(T_cont * n_qh * d);
+            for (int32_t l = 0; l < L; ++l) {
+                CHECK(mneme_kv_step_batch_fp32(a, l, T_pre, T_cont, Qc.data(), Kc.data(), Vc.data(), oa.data(), kq_scale, 512) == 0, "cont a");
+                CHECK(mneme_kv_step_batch_fp32(b, l, T_pre, T_cont, Qc.data(), Kc.data(), Vc.data(), ob.data(), kq_scale, 512) == 0, "cont b");
+                for (size_t i = 0; i < oa.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(oa[i] - ob[i]));
+            }
+            // a snapshot from an incompatible configuration must be rejected, never half-loaded
+            mneme_kv_config_t cfg_bad = cfg; cfg_bad.head_dim = 32; cfg_bad.nvme_slab_path = nullptr; cfg_bad.ram_fraction = 1.0f;
+            mneme_kv_handle_t* bad = mneme_kv_create(&cfg_bad);
+            CHECK(bad, "bad handle");
+            CHECK(mneme_kv_load_state(bad, buf, size) != 0, "incompatible snapshot accepted");
+            CHECK(mneme_kv_load_state(b, buf, size / 2) != 0, "truncated snapshot accepted");
+            mneme_kv_destroy(bad);
+            mneme_kv_free_buffer(buf);
+            mneme_kv_destroy(a); mneme_kv_destroy(b);
+            std::cout << "[PASS] Test 27 (v4.2 state save/load round trip, " << m.name << ", " << size << " bytes): max_diff=" << max_diff << "\n";
+            CHECK(max_diff == 0.0, "restored engine is not bit-exact");
+        }
+#ifdef _WIN32
+        DeleteFileA(slab_a.c_str()); DeleteFileA(slab_b.c_str());
+#else
+        std::remove(slab_a.c_str()); std::remove(slab_b.c_str());
+#endif
+    }
+}
+
 int main() {
     test_quant_matvec_parity();
     test_quest_upper_bound_invariant();
@@ -1613,6 +1728,8 @@ int main() {
     test_v41_coverage_auto_expansion_and_warning();
     test_v41_hierarchical_64k_multi_needle_recall();
     test_v41_budget_gt_ram_slots_preserves_recent();
-    std::cout << "\nALL 25 MNEME-KV v4.1 TESTS PASSED 100%!\n";
+    test_v42_hadamard_rotation();
+    test_v42_state_save_load_roundtrip();
+    std::cout << "\nALL 27 MNEME-KV v4.2 TESTS PASSED 100%!\n";
     return 0;
 }

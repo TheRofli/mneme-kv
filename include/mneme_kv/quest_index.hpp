@@ -111,6 +111,43 @@ public:
         }
     }
 
+    // ---- step26: persistence (prefix snapshots). Layout per layer: for each kv head: k_min[n_pages*d], k_max[n_pages*d]
+    //      (fp16), then page_initialized[n_pages]. Q8 mid/rad + superblock summaries are rebuilt on import.
+    size_t layer_export_bytes(int32_t n_pages) const {
+        return static_cast<size_t>(cfg_.num_kv_heads) * 2u * static_cast<size_t>(n_pages) * cfg_.head_dim * sizeof(uint16_t)
+             + static_cast<size_t>(n_pages);
+    }
+    void export_layer(int32_t layer, int32_t n_pages, std::vector<uint8_t>& out) const {
+        const int32_t n_kv = cfg_.num_kv_heads, max_p = cfg_.max_pages(), d = cfg_.head_dim;
+        const size_t bytes = static_cast<size_t>(n_pages) * d * sizeof(uint16_t);
+        for (int32_t kh = 0; kh < n_kv; ++kh) {
+            const size_t base = static_cast<size_t>(kh) * max_p * d;
+            const uint8_t* a = reinterpret_cast<const uint8_t*>(k_min_[layer].data() + base);
+            const uint8_t* b = reinterpret_cast<const uint8_t*>(k_max_[layer].data() + base);
+            out.insert(out.end(), a, a + bytes);
+            out.insert(out.end(), b, b + bytes);
+        }
+        out.insert(out.end(), page_initialized_[layer].begin(), page_initialized_[layer].begin() + n_pages);
+    }
+    // n_complete pages get their Q8 summaries finalized (exactly as on page completion); a trailing partial page does not.
+    size_t import_layer(int32_t layer, int32_t n_pages, int32_t n_complete, const uint8_t* src) {
+        const int32_t n_kv = cfg_.num_kv_heads, max_p = cfg_.max_pages(), d = cfg_.head_dim;
+        const size_t bytes = static_cast<size_t>(n_pages) * d * sizeof(uint16_t);
+        const uint8_t* p = src;
+        for (int32_t kh = 0; kh < n_kv; ++kh) {
+            const size_t base = static_cast<size_t>(kh) * max_p * d;
+            std::memcpy(k_min_[layer].data() + base, p, bytes); p += bytes;
+            std::memcpy(k_max_[layer].data() + base, p, bytes); p += bytes;
+        }
+        std::memcpy(page_initialized_[layer].data(), p, static_cast<size_t>(n_pages)); p += n_pages;
+        if (use_q8_quest_) {
+            std::fill(page_q8_valid_[layer].begin(), page_q8_valid_[layer].end(), uint8_t{0});
+            std::fill(sb_valid_pages_[layer].begin(), sb_valid_pages_[layer].end(), uint8_t{0});
+            for (int32_t pg = 0; pg < n_complete; ++pg) finalize_page_q8(layer, pg);
+        }
+        return static_cast<size_t>(p - src);
+    }
+
     // Build pre-quantized Q8 k_mid + k_rad ONCE when a 32-token page finishes!
     void finalize_page_q8(int32_t layer, int32_t page_id) const {
         if (!use_q8_quest_ || layer < 0 || layer >= cfg_.num_layers) return;

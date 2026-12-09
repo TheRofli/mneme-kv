@@ -139,6 +139,12 @@ public:
 
     mneme_kv_stats_t get_stats() const { return stats_; }
     void reset_stats();
+    // step26: serialize / restore the full KV state (all layers, sequence 0) for prefix snapshots.
+    // Pages come from the RAM pool or the NVMe slab; restore replays the append-time pin/unpin order so the
+    // cache layout matches an organically built state. Returns 0 on success.
+    int save_state(std::vector<uint8_t>& out);
+    int load_state(const uint8_t* data, size_t size);
+
     int32_t seq_len(int32_t layer) const {
         return (layer >= 0 && layer < cfg_.num_layers) ? seq_len_[layer] : -1;
     }
@@ -245,6 +251,9 @@ private:
     std::vector<uint16_t> scratch_v16_;
     std::vector<uint16_t> batch_k16_;
     std::vector<uint16_t> batch_v16_;
+    std::vector<float> had_q_;
+    std::vector<float> had_k_;
+    std::vector<float> had_v_;
 
     // Pending async prefetch state
     int32_t inflight_layer_ = -1;

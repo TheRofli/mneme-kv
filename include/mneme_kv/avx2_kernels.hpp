@@ -260,4 +260,9 @@ void sparse_gqa_attend_group_avx2(
     const float*        sinks_q = nullptr // v4.0 optional per-query learnable softmax sink logit [n_q]
 );
 
+// v4.2 Normalized Fast Walsh-Hadamard Transform (orthogonal, self-inverse H*H = I) across `n_rows` of power-of-2 length `d` (32..512).
+// Smooths channel outliers before K8V4 4-bit V quantization while preserving exact Q*K dot products and exact attention outputs.
+// Safe in-place when dst == src.
+void walsh_hadamard_rows_fp32(const float* src, float* dst, int32_t n_rows, int32_t d);
+
 } // namespace mneme_kv

@@ -1,6 +1,7 @@
 #include "mneme_kv/mneme_kv.h"
 #include "mneme_kv/kv_engine.hpp"
 #include <cstring>
+#include <cstdlib>
 
 struct mneme_kv_handle {
     mneme_kv::MnemeKVEngine engine;
@@ -42,6 +43,7 @@ MNEME_KV_API void mneme_kv_default_config(mneme_kv_config_t* cfg) {
     cfg->coverage_target            = 0.0f;
     cfg->expand_max_pages           = 0;
     cfg->reuse_min_head_cosine      = 0.0f;
+    cfg->enable_hadamard            = 0;
 }
 
 MNEME_KV_API mneme_kv_handle_t* mneme_kv_create(const mneme_kv_config_t* cfg) {
@@ -228,3 +230,21 @@ MNEME_KV_API int mneme_kv_quantize_wq(const float* src_fp32, int32_t rows, int32
 }
 
 } /* extern "C" */
+
+// ---- step26: persistent state -------------------------------------------------------------------------------------
+MNEME_KV_API int mneme_kv_save_state(mneme_kv_handle_t* h, void** out_buf, size_t* out_size) {
+    if (!h || !out_buf || !out_size) return -1;
+    std::vector<uint8_t> v;
+    const int rc = h->engine.save_state(v);
+    if (rc != 0) return rc;
+    void* buf = std::malloc(v.size() ? v.size() : 1);
+    if (!buf) return -12;
+    if (!v.empty()) std::memcpy(buf, v.data(), v.size());
+    *out_buf = buf; *out_size = v.size();
+    return 0;
+}
+MNEME_KV_API int mneme_kv_load_state(mneme_kv_handle_t* h, const void* buf, size_t size) {
+    if (!h || !buf) return -1;
+    return h->engine.load_state(static_cast<const uint8_t*>(buf), size);
+}
+MNEME_KV_API void mneme_kv_free_buffer(void* buf) { std::free(buf); }

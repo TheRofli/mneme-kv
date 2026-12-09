@@ -80,6 +80,9 @@ struct EngineConfig {
     int32_t expand_max_pages = 0;            // 0 = disabled; >max_budget_pages = dynamic cap on hard retrieval steps
     float   reuse_min_head_cosine = 0.0f;    // resolved min single-head cosine threshold (0.0 = disabled)
 
+    // v4.2 orthogonal Walsh-Hadamard KV rotation (Basalt-style outlier smoothing for K8V4)
+    bool    enable_hadamard = false;
+
     int32_t hidden_size() const { return num_q_heads * head_dim; }
     int32_t gqa_group_size() const { return num_q_heads / num_kv_heads; }
     int32_t num_head_groups() const { return num_kv_heads / head_group_size; }
@@ -175,6 +178,7 @@ struct EngineConfig {
         } else {
             e.reuse_min_head_cosine = 0.0f;
         }
+        e.enable_hadamard = (c.enable_hadamard != 0) && ((e.head_dim & (e.head_dim - 1)) == 0) && e.head_dim >= 32 && e.head_dim <= 512;
         return e;
     }
 };

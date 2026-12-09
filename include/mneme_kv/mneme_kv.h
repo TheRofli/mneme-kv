@@ -93,6 +93,9 @@ typedef struct mneme_kv_config {
     float   coverage_target;            /* 0.0 = disabled; (0.5..0.995, e.g. 0.92) = target per-head Quest mass; triggers auto-expansion if under-covered */
     int32_t expand_max_pages;           /* 0 = no auto-expansion past max_budget_pages; >budget (e.g. 192..256) = dynamic expansion cap for hard retrieval queries */
     float   reuse_min_head_cosine;      /* 0.0 = auto (max(0.50, reuse_cosine_thresh - 0.20)); <0 = disable per-head min check; >0 = explicit min single-head cos */
+
+    /* ---- v4.2 extensions (Orthogonal Walsh-Hadamard KV rotation for outlier-free K8V4 & retrieval-layer-selective expansion) ---- */
+    int32_t enable_hadamard;            /* 0 = off (default); 1 = normalized FWHT on Q/K/V/Out (power-of-2 head_dim) to slash K8V4 quant KLD */
 } mneme_kv_config_t;
 
 typedef struct mneme_kv_stats {
@@ -129,6 +132,10 @@ MNEME_KV_API void mneme_kv_reset(mneme_kv_handle_t* h);
 
 /* Truncate all layers back to `new_seq_len` tokens (for multi-turn prefix reuse & speculative rollback). Returns 0 on success. */
 MNEME_KV_API int mneme_kv_truncate(mneme_kv_handle_t* h, int32_t new_seq_len);
+/* step26: persistent state. save_state allocates *out_buf (free with mneme_kv_free_buffer). Return 0 on success. */
+MNEME_KV_API int mneme_kv_save_state(mneme_kv_handle_t* h, void** out_buf, size_t* out_size);
+MNEME_KV_API int mneme_kv_load_state(mneme_kv_handle_t* h, const void* buf, size_t size);
+MNEME_KV_API void mneme_kv_free_buffer(void* buf);
 
 /*
  * Combined causal append + GQA attention step for `n_tokens` starting at `pos0` (prefill or decode).
