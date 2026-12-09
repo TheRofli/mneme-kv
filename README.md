@@ -23,8 +23,8 @@
 - **Persistent KV state:** `mneme_kv_save_state` / `mneme_kv_load_state` serialize every layer (RAM pages, pages already
   evicted to the NVMe slab, the partial tail page and the Quest index) and restore it bit-exactly into a fresh engine,
   also with another slab file. Incompatible snapshots are rejected, never half-loaded. In `mnemonic` this backs
-  llama-server slot save/restore and its NVMe prompt-cache tier: a 15.9K-token agent prefix is restored in ~0.2 s, and a
-  new Codex CLI session after an engine restart starts in 2.9 s instead of 105 s.
+  llama-server slot save/restore and its NVMe prompt-cache tier: a 15.9K-token agent prefix is restored in ~0.2 s, and an
+  agent session after an engine restart starts in 2.9 s instead of 105 s.
 - **Walsh-Hadamard K/V rotation** (`enable_hadamard`, power-of-two `head_dim`): orthogonal, self-inverse FWHT on
   Q/K/V and the output, smooths channel outliers before `K8V4` quantization without changing exact attention.
 - Tests 26-27 cover both (`FP16`, `Q8_0` and `K8V4+Hadamard`, RAM-only and RAM+NVMe).

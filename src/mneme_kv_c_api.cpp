@@ -231,7 +231,7 @@ MNEME_KV_API int mneme_kv_quantize_wq(const float* src_fp32, int32_t rows, int32
 
 } /* extern "C" */
 
-// ---- step26: persistent state -------------------------------------------------------------------------------------
+// ---- persistent state -------------------------------------------------------------------------------------
 MNEME_KV_API int mneme_kv_save_state(mneme_kv_handle_t* h, void** out_buf, size_t* out_size) {
     if (!h || !out_buf || !out_size) return -1;
     std::vector<uint8_t> v;

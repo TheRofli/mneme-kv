@@ -111,7 +111,7 @@ public:
         }
     }
 
-    // ---- step26: persistence (prefix snapshots). Layout per layer: for each kv head: k_min[n_pages*d], k_max[n_pages*d]
+    // ---- persistence (prefix snapshots). Layout per layer: for each kv head: k_min[n_pages*d], k_max[n_pages*d]
     //      (fp16), then page_initialized[n_pages]. Q8 mid/rad + superblock summaries are rebuilt on import.
     size_t layer_export_bytes(int32_t n_pages) const {
         return static_cast<size_t>(cfg_.num_kv_heads) * 2u * static_cast<size_t>(n_pages) * cfg_.head_dim * sizeof(uint16_t)

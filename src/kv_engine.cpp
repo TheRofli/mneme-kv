@@ -1698,7 +1698,7 @@ int MnemeKVEngine::step_batch_impl(
 
 
 // =====================================================================================================================
-// step26: persistent KV state for prefix snapshots (llama-server slot save/restore, mnemo-gateway).
+// persistent KV state for prefix snapshots (llama-server slot save/restore and the NVMe prompt cache).
 // Format v1 (little-endian): StateHeader, then per layer: int32 seq_len, per group: complete pages (chunk bytes each)
 // [+ tail page if seq_len % page_tokens], then QuestIndex::export_layer(n_pages).
 // =====================================================================================================================

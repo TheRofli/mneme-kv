@@ -132,7 +132,7 @@ MNEME_KV_API void mneme_kv_reset(mneme_kv_handle_t* h);
 
 /* Truncate all layers back to `new_seq_len` tokens (for multi-turn prefix reuse & speculative rollback). Returns 0 on success. */
 MNEME_KV_API int mneme_kv_truncate(mneme_kv_handle_t* h, int32_t new_seq_len);
-/* step26: persistent state. save_state allocates *out_buf (free with mneme_kv_free_buffer). Return 0 on success. */
+/* persistent state. save_state allocates *out_buf (free with mneme_kv_free_buffer). Return 0 on success. */
 MNEME_KV_API int mneme_kv_save_state(mneme_kv_handle_t* h, void** out_buf, size_t* out_size);
 MNEME_KV_API int mneme_kv_load_state(mneme_kv_handle_t* h, const void* buf, size_t size);
 MNEME_KV_API void mneme_kv_free_buffer(void* buf);

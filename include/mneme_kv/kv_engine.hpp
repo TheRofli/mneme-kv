@@ -139,7 +139,7 @@ public:
 
     mneme_kv_stats_t get_stats() const { return stats_; }
     void reset_stats();
-    // step26: serialize / restore the full KV state (all layers, sequence 0) for prefix snapshots.
+    // serialize / restore the full KV state (all layers, sequence 0) for prefix snapshots.
     // Pages come from the RAM pool or the NVMe slab; restore replays the append-time pin/unpin order so the
     // cache layout matches an organically built state. Returns 0 on success.
     int save_state(std::vector<uint8_t>& out);
