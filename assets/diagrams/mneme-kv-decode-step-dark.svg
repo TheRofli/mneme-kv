@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 478" width="1000" height="478" role="img" aria-label="One decode step in one layer" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>One decode step in one layer</title>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0.8 L10,5 L0,9.2 z" fill="#6e7681"/></marker></defs>
+<text x="20" y="36" font-size="20" font-weight="700" fill="#e6edf3">One decode step in one layer</text>
+<rect x="20" y="60" width="960" height="210" rx="12" fill="#151b23" stroke="#30363d" stroke-width="1.2"/>
+<text x="44" y="90" font-size="13.5" font-weight="600" fill="#9198a1">Pick pages</text>
+<rect x="20" y="298" width="960" height="160" rx="12" fill="#151b23" stroke="#30363d" stroke-width="1.2"/>
+<text x="44" y="328" font-size="13.5" font-weight="600" fill="#9198a1">Attend</text>
+<path d="M251,194 L279,194" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M486,194 L514,194" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M721,194 L749,194" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M382.5,140 L382.5,120" fill="none" stroke="#6e7681" stroke-width="1.5"/>
+<path d="M382.5,120 L852.5,120" fill="none" stroke="#6e7681" stroke-width="1.5"/>
+<path d="M852.5,120 L852.5,140" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="735.0" y="112" text-anchor="middle" font-size="12.5" fill="#9198a1">reused: no scoring</text>
+<path d="M852.5,248 L852.5,346" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="840.5" y="322" text-anchor="end" font-size="12.5" fill="#9198a1">picked pages</text>
+<path d="M749,391 L721,391" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M514,391 L486,391" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#ah)"/>
+<path d="M279,391 L251,391" fill="none" stroke="#6e7681" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="44" y="140" width="207" height="108" rx="10" fill="#0d1117" stroke="#3d444d" stroke-width="1.2"/>
+<text x="147.5" y="181.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#e6edf3">q from the model</text>
+<text x="147.5" y="203.0" text-anchor="middle" font-size="13" fill="#9198a1">one query per head,</text>
+<text x="147.5" y="221.0" text-anchor="middle" font-size="13" fill="#9198a1">after RoPE</text>
+<rect x="279" y="140" width="207" height="108" rx="10" fill="#0d1117" stroke="#3d444d" stroke-width="1.2"/>
+<text x="382.5" y="172.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#e6edf3">Reuse?</text>
+<text x="382.5" y="194.0" text-anchor="middle" font-size="13" fill="#9198a1">reuse picks from ≤ 4 steps</text>
+<text x="382.5" y="212.0" text-anchor="middle" font-size="13" fill="#9198a1">ago if q barely moved:</text>
+<text x="382.5" y="230.0" text-anchor="middle" font-size="13" fill="#9198a1">cos ≥ 0.85, each head ≥ 0.70</text>
+<rect x="514" y="140" width="207" height="108" rx="10" fill="#0d1117" stroke="#3d444d" stroke-width="1.2"/>
+<text x="617.5" y="172.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#e6edf3">Score pages</text>
+<text x="617.5" y="194.0" text-anchor="middle" font-size="13" fill="#9198a1">q against min / max K</text>
+<text x="617.5" y="212.0" text-anchor="middle" font-size="13" fill="#9198a1">of every page; superblocks</text>
+<text x="617.5" y="230.0" text-anchor="middle" font-size="13" fill="#9198a1">first at ≥ 32K</text>
+<rect x="749" y="140" width="207" height="108" rx="10" fill="#11233b" stroke="#4493f8" stroke-width="2"/>
+<text x="852.5" y="172.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#e6edf3">Select</text>
+<text x="852.5" y="194.0" text-anchor="middle" font-size="13" fill="#9198a1">top pages to ~90% of each</text>
+<text x="852.5" y="212.0" text-anchor="middle" font-size="13" fill="#9198a1">head's mass, 96 → 144;</text>
+<text x="852.5" y="230.0" text-anchor="middle" font-size="13" fill="#9198a1">anchors, sinks, recent in</text>
+<rect x="749" y="346" width="207" height="90" rx="10" fill="#0d1117" stroke="#3d444d" stroke-width="1.2"/>
+<text x="852.5" y="378.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#e6edf3">Fetch</text>
+<text x="852.5" y="400.0" text-anchor="middle" font-size="13" fill="#9198a1">pages in RAM used as is;</text>
+<text x="852.5" y="418.0" text-anchor="middle" font-size="13" fill="#9198a1">misses read from NVMe</text>
+<rect x="514" y="346" width="207" height="90" rx="10" fill="#0d1117" stroke="#3d444d" stroke-width="1.2"/>
+<text x="617.5" y="378.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#e6edf3">Attend</text>
+<text x="617.5" y="400.0" text-anchor="middle" font-size="13" fill="#9198a1">exact attention over the</text>
+<text x="617.5" y="418.0" text-anchor="middle" font-size="13" fill="#9198a1">picked pages (K8V4, AVX2)</text>
+<rect x="279" y="346" width="207" height="90" rx="10" fill="#0d1117" stroke="#3d444d" stroke-width="1.2"/>
+<text x="382.5" y="378.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#e6edf3">Prefetch layer + 1</text>
+<text x="382.5" y="400.0" text-anchor="middle" font-size="13" fill="#9198a1">async NVMe reads</text>
+<text x="382.5" y="418.0" text-anchor="middle" font-size="13" fill="#9198a1">overlap the MoE</text>
+<rect x="44" y="346" width="207" height="90" rx="10" fill="#0d1117" stroke="#3d444d" stroke-width="1.2"/>
+<text x="147.5" y="378.0" text-anchor="middle" font-size="15.5" font-weight="700" fill="#e6edf3">Output</text>
+<text x="147.5" y="400.0" text-anchor="middle" font-size="13" fill="#9198a1">back to the model</text>
+<text x="147.5" y="418.0" text-anchor="middle" font-size="13" fill="#9198a1">for this layer's MoE</text>
+</svg>

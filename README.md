@@ -6,7 +6,7 @@
 <p align="center">Zero training · Constant O(1) KV budget · Per-head anchor &amp; cosine guard · NVMe Direct I/O.</p>
 
 <p align="center">
-  <a href="#profiles">Profiles</a> · <a href="#models">Models</a> · <a href="#quickstart"><b>Quickstart</b></a> · <a href="#api">API</a> · <a href="docs/BENCHMARKS.md">Full Report</a>
+  <a href="#how-it-works">How it works</a> · <a href="#profiles">Profiles</a> · <a href="#models">Models</a> · <a href="#quickstart"><b>Quickstart</b></a> · <a href="#api">API</a> · <a href="UPDATES.md">Updates</a> · <a href="docs/BENCHMARKS.md">Full Report</a>
 </p>
 
 <p align="center">
@@ -16,25 +16,29 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
 
-**Free, open source, pure CPU (no GPU needed).** Caps active KV RAM to `≤256` hot pages and streams cold pages from NVMe via Direct I/O — powering [`TheRofli/mnemonic v6.4`](https://github.com/TheRofli/mnemonic) and standalone C99 / `llama.cpp` apps.
+**Free, open source, pure CPU (no GPU needed).** Caps active KV RAM to `≤256` hot pages and streams cold pages from NVMe via Direct I/O — powering [`TheRofli/mnemonic`](https://github.com/TheRofli/mnemonic) and standalone C99 / `llama.cpp` apps.
 
-## New on `main` (v4.3 and v4.2, not yet a binary release)
+## How it works
 
-- **v4.3 prompt tiles:** prompt processing (more than 4 tokens per call) now attends in blocks of 32 keys. K is scored
-  from a transposed block (2 queries × 32 keys per step), every V row is dequantized once per block instead of once per
-  query, and P·V accumulates in registers. Attention stays exact: test 28 runs FP16 pages, 4 threads and prompt chunks
-  of 256/200/77/67 tokens (partial blocks and pages) against an FP64 causal reference, max error < 1e-5. `bench/bench_prefill.cpp` times the kernel alone
-  (2K prompt, MiniCPM5 shape, 8 threads, `K8V4`: 101–154 ms per layer at `ub` 256–2048).
-  In `mnemonic` (MiniCPM5-15B-A2.5B, Balanced, 2K prompt, Ryzen 7 5800XT): prompt **95 → 109 tok/s** on the CPU, and
-  **197 → 366 tok/s** with GPU weight streaming (RTX 4070 SUPER, best `ub` 512 before, 1024 now; at `ub` 2048: 147 → 360).
-- **Persistent KV state:** `mneme_kv_save_state` / `mneme_kv_load_state` serialize every layer (RAM pages, pages already
-  evicted to the NVMe slab, the partial tail page and the Quest index) and restore it bit-exactly into a fresh engine,
-  also with another slab file. Incompatible snapshots are rejected, never half-loaded. In `mnemonic` this backs
-  llama-server slot save/restore and its NVMe prompt-cache tier: a 15.9K-token agent prefix is restored in ~0.2 s, and an
-  agent session after an engine restart starts in 2.9 s instead of 105 s.
-- **Walsh-Hadamard K/V rotation** (`enable_hadamard`, power-of-two `head_dim`): orthogonal, self-inverse FWHT on
-  Q/K/V and the output, smooths channel outliers before `K8V4` quantization without changing exact attention.
-- Tests 26-27 cover both (`FP16`, `Q8_0` and `K8V4+Hadamard`, RAM-only and RAM+NVMe).
+Long contexts need a lot of KV cache, but each new token attends strongly to only a small part of it. `mneme-kv` keeps a
+small index and a fixed set of 32-token pages per layer in RAM, finds the pages that matter for each query, and leaves
+the rest on NVMe. The page pool is capped, so going from 64K to 256K context adds only the small index.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/mneme-kv-where-it-lives-dark.svg">
+  <img src="assets/diagrams/mneme-kv-where-it-lives-light.svg" alt="Where mneme-kv keeps the KV cache: page index, pinned pages, hot page pool and the attention kernel in RAM; cold pages and saved state on NVMe" width="100%">
+</picture>
+
+Each decode step reuses the last selection while the query barely changes, otherwise scores every page against its
+index, picks pages until each head is covered, fetches the missing ones and attends exactly over them. Numbers shown are
+the Balanced profile.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/mneme-kv-decode-step-dark.svg">
+  <img src="assets/diagrams/mneme-kv-decode-step-light.svg" alt="One decode step: q, reuse check, page scoring, selection; then fetch, exact attention, prefetch for the next layer and output" width="100%">
+</picture>
+
+What changed in each version: [Updates](UPDATES.md).
 
 ## Profiles
 
@@ -158,4 +162,4 @@ mneme_kv_free_buffer(snap);
 mneme_kv_destroy(kv);
 ```
 
-[Benchmarks](docs/BENCHMARKS.md) · [`TheRofli/mnemonic`](https://github.com/TheRofli/mnemonic) · [Contribute](CONTRIBUTING.md) · [MIT License](LICENSE)
+[Updates](UPDATES.md) · [Benchmarks](docs/BENCHMARKS.md) · [`TheRofli/mnemonic`](https://github.com/TheRofli/mnemonic) · [Contribute](CONTRIBUTING.md) · [MIT License](LICENSE)
