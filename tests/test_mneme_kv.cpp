@@ -10,6 +10,7 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -1703,6 +1704,77 @@ static void test_v42_state_save_load_roundtrip() {
     }
 }
 
+// Test 28 (v4.3): prompt-tile path (multi-threaded step with many tokens: blocked intra-batch attention +
+// register-accumulated P*V) vs an exact FP64 causal reference, FP16 KV, ubatches crossing page boundaries
+static void test_v43_prefill_tiles_exact_parity() {
+    std::mt19937 rng(4343);
+    std::normal_distribution<float> nd(0.0f, 0.35f);
+    const int32_t T = 600, n_qh = 32, n_kv = 2, d = 128, nth = 4;
+    const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
+    std::vector<float> Q(static_cast<size_t>(T) * n_qh * d), K(static_cast<size_t>(T) * n_kv * d), V(static_cast<size_t>(T) * n_kv * d);
+    for (float& x : Q) x = nd(rng);
+    for (float& x : K) x = nd(rng);
+    for (float& x : V) x = nd(rng);
+
+    mneme_kv_config_t cfg;
+    mneme_kv_default_config(&cfg);
+    cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv; cfg.head_dim = d;
+    cfg.page_tokens = 32; cfg.max_seq_len = 1024; cfg.head_group_size = n_kv;
+    cfg.ram_fraction = 1.0f; cfg.num_threads = nth; cfg.kv_quant_mode = MNEME_KV_QUANT_FP16; cfg.nvme_slab_path = "";
+    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    CHECK(h != nullptr, "prefill-tiles engine create failed");
+
+    std::vector<float> out(static_cast<size_t>(T) * n_qh * d, 0.0f);
+    const int32_t chunks[] = {256, 200, 77, 67}; // intra blocks with tails, prior pages with a partial tail page
+    int32_t pos = 0;
+    for (int32_t c : chunks) {
+        std::vector<std::thread> th;
+        std::vector<int> rc(nth, 0);
+        for (int32_t ith = 0; ith < nth; ++ith) {
+            th.emplace_back([&, ith, pos, c]() {
+                rc[ith] = mneme_kv_step_batch_mt_fp32(h, 0, pos, c,
+                    Q.data() + static_cast<size_t>(pos) * n_qh * d, K.data() + static_cast<size_t>(pos) * n_kv * d,
+                    V.data() + static_cast<size_t>(pos) * n_kv * d, out.data() + static_cast<size_t>(pos) * n_qh * d,
+                    kq_scale, 2048, ith, nth);
+            });
+        }
+        for (auto& t : th) t.join();
+        for (int r : rc) CHECK(r == 0, "prefill-tiles step failed");
+        pos += c;
+    }
+
+    double max_err = 0.0;
+    const int32_t gqa = n_qh / n_kv;
+    for (int32_t t = 0; t < T; t += 7) {
+        for (int32_t qh = 0; qh < n_qh; qh += 3) {
+            const int32_t kh = qh / gqa;
+            std::vector<double> sc(static_cast<size_t>(t) + 1);
+            double mx = -1e300;
+            for (int32_t s = 0; s <= t; ++s) {
+                double dot = 0.0;
+                for (int32_t i = 0; i < d; ++i) {
+                    dot += static_cast<double>(Q[(static_cast<size_t>(t) * n_qh + qh) * d + i]) *
+                           fp16_to_fp32_scalar(fp32_to_fp16_scalar(K[(static_cast<size_t>(s) * n_kv + kh) * d + i]));
+                }
+                sc[s] = dot * kq_scale;
+                mx = std::max(mx, sc[s]);
+            }
+            double sum = 0.0;
+            for (int32_t s = 0; s <= t; ++s) { sc[s] = std::exp(sc[s] - mx); sum += sc[s]; }
+            for (int32_t i = 0; i < d; ++i) {
+                double ref = 0.0;
+                for (int32_t s = 0; s <= t; ++s) {
+                    ref += sc[s] / sum * fp16_to_fp32_scalar(fp32_to_fp16_scalar(V[(static_cast<size_t>(s) * n_kv + kh) * d + i]));
+                }
+                max_err = std::max(max_err, std::fabs(ref - out[(static_cast<size_t>(t) * n_qh + qh) * d + i]));
+            }
+        }
+    }
+    mneme_kv_destroy(h);
+    std::cout << "[PASS] Test 28 (v4.3 prompt tiles, MT nth=4, 32Q/2KV d=128, ubatches 256/200/77/67): max_fp64_err=" << max_err << "\n";
+    CHECK(max_err < 1e-5, "prompt-tile attention error too high");
+}
+
 int main() {
     test_quant_matvec_parity();
     test_quest_upper_bound_invariant();
@@ -1730,6 +1802,7 @@ int main() {
     test_v41_budget_gt_ram_slots_preserves_recent();
     test_v42_hadamard_rotation();
     test_v42_state_save_load_roundtrip();
-    std::cout << "\nALL 27 MNEME-KV v4.2 TESTS PASSED 100%!\n";
+    test_v43_prefill_tiles_exact_parity();
+    std::cout << "\nALL 28 MNEME-KV v4.3 TESTS PASSED 100%!\n";
     return 0;
 }

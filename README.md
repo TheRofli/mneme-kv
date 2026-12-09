@@ -12,14 +12,21 @@
 <p align="center">
   <a href="https://github.com/TheRofli/mneme-kv/releases/latest"><img src="https://img.shields.io/badge/RELEASE-v4.1.0-2EE6C5?style=for-the-badge&labelColor=111015" alt="Release v4.1.0" /></a>
   <img src="https://img.shields.io/badge/GPU%20REQUIRED-NONE%20(PURE%20CPU)-18D860?style=for-the-badge&labelColor=111015" alt="Pure CPU" />
-  <img src="https://img.shields.io/badge/TESTS-27%2F27%20PASS-FFB800?style=for-the-badge&labelColor=111015" alt="27/27 Tests" />
+  <img src="https://img.shields.io/badge/TESTS-28%2F28%20PASS-FFB800?style=for-the-badge&labelColor=111015" alt="28/28 Tests" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-MIT-18D860?style=for-the-badge&labelColor=111015" alt="MIT License" /></a>
 </p>
 
 **Free, open source, pure CPU (no GPU needed).** Caps active KV RAM to `≤256` hot pages and streams cold pages from NVMe via Direct I/O — powering [`TheRofli/mnemonic v6.4`](https://github.com/TheRofli/mnemonic) and standalone C99 / `llama.cpp` apps.
 
-## New on `main` (v4.2, not yet a binary release)
+## New on `main` (v4.3 and v4.2, not yet a binary release)
 
+- **v4.3 prompt tiles:** prompt processing (more than 4 tokens per call) now attends in blocks of 32 keys. K is scored
+  from a transposed block (2 queries × 32 keys per step), every V row is dequantized once per block instead of once per
+  query, and P·V accumulates in registers. Attention stays exact: test 28 runs FP16 pages, 4 threads and prompt chunks
+  of 256/200/77/67 tokens (partial blocks and pages) against an FP64 causal reference, max error < 1e-5. `bench/bench_prefill.cpp` times the kernel alone
+  (2K prompt, MiniCPM5 shape, 8 threads, `K8V4`: 101–154 ms per layer at `ub` 256–2048).
+  In `mnemonic` (MiniCPM5-15B-A2.5B, Balanced, 2K prompt, Ryzen 7 5800XT): prompt **95 → 109 tok/s** on the CPU, and
+  **197 → 366 tok/s** with GPU weight streaming (RTX 4070 SUPER, best `ub` 512 before, 1024 now; at `ub` 2048: 147 → 360).
 - **Persistent KV state:** `mneme_kv_save_state` / `mneme_kv_load_state` serialize every layer (RAM pages, pages already
   evicted to the NVMe slab, the partial tail page and the Quest index) and restore it bit-exactly into a fresh engine,
   also with another slab file. Incompatible snapshots are rejected, never half-loaded. In `mnemonic` this backs

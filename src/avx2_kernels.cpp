@@ -1632,7 +1632,8 @@ void sparse_gqa_attend_group_avx2(
     const uint16_t*     batch_v16,
     int32_t             num_kv_heads,
     int32_t             kv_head_idx,
-    const float*        sinks_q
+    const float*        sinks_q,
+    bool                prefill_tiles
 ) {
     if (n_q <= 0) return;
     constexpr int32_t MAX_GQ = 32;
@@ -1735,7 +1736,7 @@ void sparse_gqa_attend_group_avx2(
     // ---- 0. v3.0 Peak-First: Process intra-batch causal tokens FIRST! ----
     // Softmax is permutation-invariant; setting m[q] from current/local tokens BEFORE scanning
     // older pages unlocks 90%+ Sparse-V & whole-page V-skipping with zero approximation loss!
-    if (batch_k16 && batch_v16 && intra_toks) {
+    if (!prefill_tiles && batch_k16 && batch_v16 && intra_toks) {
         int32_t min_intra = intra_toks[0];
         int32_t max_intra = intra_toks[0];
         for (int32_t q = 1; q < n_q; ++q) {
@@ -1793,6 +1794,24 @@ void sparse_gqa_attend_group_avx2(
         }
     }
 
+    // v4.3 prompt tiles: the V rows of one 32-token block in fp32 (head_dim a multiple of 64, at most 256)
+    const bool use_vblk = prefill_tiles && (head_dim % 64) == 0 && head_dim <= 256;
+    alignas(32) static thread_local float vblk_store[32 * 256];
+    float* vblk = vblk_store;
+    // v4.3 prompt tiles: the K rows of a block transposed to [head_dim][32] fp32, so 2 queries x 32 keys are scored with
+    // 8 YMM accumulators (no horizontal sums, FMA-bound) instead of 4 queries x 1 key per pass
+    alignas(32) static thread_local float kT_store[256 * 32];
+    float* kT = kT_store;
+    auto kt_put_row = [&](int32_t t, const float* row) {
+        for (int32_t i = 0; i < head_dim; ++i) kT[static_cast<size_t>(i) * 32 + t] = row[i];
+    };
+    auto kt_clear_tail = [&](int32_t blk_n) {
+        if (blk_n >= 32) return;
+        for (int32_t i = 0; i < head_dim; ++i) {
+            for (int32_t t = blk_n; t < 32; ++t) kT[static_cast<size_t>(i) * 32 + t] = 0.0f;
+        }
+    };
+
     // ---- 1. v3.0 Page-Tiled 2-Pass Block-Max Softmax + 4-Query Register-Blocked AVX2 K-Scan ----
     alignas(32) float p_scores[MAX_GQ][32];
     alignas(32) float p_weights[MAX_GQ][32];
@@ -1804,7 +1823,7 @@ void sparse_gqa_attend_group_avx2(
         // Whole-block V-skip test
         uint32_t blk_q_mask = 0;
         for (int32_t q = 0; q < n_q; ++q) {
-            if (l[q] == 0.0f || p_max[q] > m[q] + SPARSE_V_LOGIT_CUTOFF) {
+            if (p_max[q] > -1e29f && (l[q] == 0.0f || p_max[q] > m[q] + SPARSE_V_LOGIT_CUTOFF)) {
                 blk_q_mask |= (1u << q);
             }
         }
@@ -1853,6 +1872,53 @@ void sparse_gqa_attend_group_avx2(
             l[q] += hsum256(v_lsum);
         }
 
+        if (use_vblk) {
+            // Pass 3 (v4.3 prompt tiles): every V row of the block dequantized once, then each query accumulates its
+            // weighted rows in 8 YMM registers per 64 output dims: one load/store of o per block instead of per row.
+            uint32_t vm = blk_tok_mask;
+            while (vm) {
+                int t = ctz32(vm);
+                vm &= (vm - 1);
+                dequant_v_at_t(t);
+                std::memcpy(vblk + static_cast<size_t>(t) * head_dim, vf, static_cast<size_t>(head_dim) * sizeof(float));
+            }
+            uint32_t qm3 = blk_q_mask;
+            while (qm3) {
+                int q = ctz32(qm3);
+                qm3 &= (qm3 - 1);
+                const uint32_t qt = q_tok_mask[q];
+                if (qt == 0) continue;
+                float*       o = o_ptrs[q];
+                const float* w = p_weights[q];
+                for (int32_t h = 0; h < head_dim; h += 64) {
+                    __m256 a0 = _mm256_loadu_ps(o + h +  0), a1 = _mm256_loadu_ps(o + h +  8);
+                    __m256 a2 = _mm256_loadu_ps(o + h + 16), a3 = _mm256_loadu_ps(o + h + 24);
+                    __m256 a4 = _mm256_loadu_ps(o + h + 32), a5 = _mm256_loadu_ps(o + h + 40);
+                    __m256 a6 = _mm256_loadu_ps(o + h + 48), a7 = _mm256_loadu_ps(o + h + 56);
+                    uint32_t tt = qt;
+                    while (tt) {
+                        int t = ctz32(tt);
+                        tt &= (tt - 1);
+                        const __m256 vw = _mm256_set1_ps(w[t]);
+                        const float* vr = vblk + static_cast<size_t>(t) * head_dim + h;
+                        a0 = _mm256_fmadd_ps(vw, _mm256_load_ps(vr +  0), a0);
+                        a1 = _mm256_fmadd_ps(vw, _mm256_load_ps(vr +  8), a1);
+                        a2 = _mm256_fmadd_ps(vw, _mm256_load_ps(vr + 16), a2);
+                        a3 = _mm256_fmadd_ps(vw, _mm256_load_ps(vr + 24), a3);
+                        a4 = _mm256_fmadd_ps(vw, _mm256_load_ps(vr + 32), a4);
+                        a5 = _mm256_fmadd_ps(vw, _mm256_load_ps(vr + 40), a5);
+                        a6 = _mm256_fmadd_ps(vw, _mm256_load_ps(vr + 48), a6);
+                        a7 = _mm256_fmadd_ps(vw, _mm256_load_ps(vr + 56), a7);
+                    }
+                    _mm256_storeu_ps(o + h +  0, a0); _mm256_storeu_ps(o + h +  8, a1);
+                    _mm256_storeu_ps(o + h + 16, a2); _mm256_storeu_ps(o + h + 24, a3);
+                    _mm256_storeu_ps(o + h + 32, a4); _mm256_storeu_ps(o + h + 40, a5);
+                    _mm256_storeu_ps(o + h + 48, a6); _mm256_storeu_ps(o + h + 56, a7);
+                }
+            }
+            return;
+        }
+
         // Pass 3: Sparse V-dequantization & fused 4-query / 2-query / 1-query FMA accumulation
         uint32_t tm = blk_tok_mask;
         while (tm) {
@@ -1899,6 +1965,64 @@ void sparse_gqa_attend_group_avx2(
         }
     };
 
+    // Scores of all queries against the transposed K block; lim(q) = number of valid keys of the block for query q
+    auto score_kt_block = [&](int32_t blk_n, auto&& lim_of) {
+        const __m256 vsc = _mm256_set1_ps(scale_f);
+        int32_t q = 0;
+        for (; q < n_q; q += 2) {
+            const bool two = (q + 1 < n_q);
+            const float* qa = q_ptrs[q];
+            const float* qb = two ? q_ptrs[q + 1] : q_ptrs[q];
+            __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps(), a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
+            __m256 b0 = _mm256_setzero_ps(), b1 = _mm256_setzero_ps(), b2 = _mm256_setzero_ps(), b3 = _mm256_setzero_ps();
+            for (int32_t i = 0; i < head_dim; ++i) {
+                const float* kr = kT + static_cast<size_t>(i) * 32;
+                const __m256 k0 = _mm256_load_ps(kr), k1 = _mm256_load_ps(kr + 8), k2 = _mm256_load_ps(kr + 16), k3 = _mm256_load_ps(kr + 24);
+                const __m256 xa = _mm256_broadcast_ss(qa + i);
+                const __m256 xb = _mm256_broadcast_ss(qb + i);
+                a0 = _mm256_fmadd_ps(xa, k0, a0); a1 = _mm256_fmadd_ps(xa, k1, a1);
+                a2 = _mm256_fmadd_ps(xa, k2, a2); a3 = _mm256_fmadd_ps(xa, k3, a3);
+                b0 = _mm256_fmadd_ps(xb, k0, b0); b1 = _mm256_fmadd_ps(xb, k1, b1);
+                b2 = _mm256_fmadd_ps(xb, k2, b2); b3 = _mm256_fmadd_ps(xb, k3, b3);
+            }
+            for (int r = 0; r < (two ? 2 : 1); ++r) {
+                const int32_t qq = q + r;
+                float* ps = p_scores[qq];
+                _mm256_store_ps(ps +  0, _mm256_mul_ps(r ? b0 : a0, vsc));
+                _mm256_store_ps(ps +  8, _mm256_mul_ps(r ? b1 : a1, vsc));
+                _mm256_store_ps(ps + 16, _mm256_mul_ps(r ? b2 : a2, vsc));
+                _mm256_store_ps(ps + 24, _mm256_mul_ps(r ? b3 : a3, vsc));
+                const int32_t lim = std::min<int32_t>(blk_n, lim_of(qq));
+                float mx = -std::numeric_limits<float>::infinity();
+                for (int32_t t = 0; t < lim; ++t) mx = std::max(mx, ps[t]);
+                for (int32_t t = std::max<int32_t>(lim, 0); t < 32; ++t) ps[t] = -1e30f;
+                p_max[qq] = mx;
+            }
+        }
+    };
+
+    // ---- 0b. v4.3 prompt tiles: intra-batch causal keys in blocks of 32 through the same 2-pass block softmax ----
+    // (the per-key path above pays a scalar exp and an o load/store per key and query; here a block costs one K/V
+    // conversion, an 8-wide exp per query and a register-accumulated P*V)
+    if (prefill_tiles && batch_k16 && batch_v16 && intra_toks) {
+        int32_t max_intra = 0;
+        for (int32_t q = 0; q < n_q; ++q) max_intra = std::max(max_intra, intra_toks[q]);
+        const size_t tok_stride = static_cast<size_t>(num_kv_heads) * head_dim;
+        const size_t head_off   = static_cast<size_t>(kv_head_idx) * head_dim;
+        for (int32_t t_base = 0; t_base < max_intra; t_base += 32) {
+            const int32_t blk_n = std::min<int32_t>(32, max_intra - t_base);
+            for (int32_t t = 0; t < blk_n; ++t) {
+                fp16_to_fp32_vec(batch_k16 + static_cast<size_t>(t_base + t) * tok_stride + head_off, kf, head_dim);
+                kt_put_row(t, kf);
+            }
+            kt_clear_tail(blk_n);
+            score_kt_block(blk_n, [&](int32_t q) { return intra_toks[q] - t_base; });
+            finish_page_block(blk_n, [&](int t) {
+                fp16_to_fp32_vec(batch_v16 + static_cast<size_t>(t_base + t) * tok_stride + head_off, vf, head_dim);
+            });
+        }
+    }
+
     if (!use_q8k) {
         const size_t kv_plane_elems = static_cast<size_t>(head_group_size) * page_tokens * head_dim;
         const size_t head_stride    = static_cast<size_t>(page_tokens) * head_dim;
@@ -1914,6 +2038,14 @@ void sparse_gqa_attend_group_avx2(
                 const int32_t blk_n = std::min<int32_t>(32, ntok - t_base);
                 for (int32_t q = 0; q < n_q; ++q) p_max[q] = -std::numeric_limits<float>::infinity();
 
+                if (use_vblk) {
+                    for (int32_t t = 0; t < blk_n; ++t) {
+                        fp16_to_fp32_vec(k_head + static_cast<size_t>(t_base + t) * head_dim, kf, head_dim);
+                        kt_put_row(t, kf);
+                    }
+                    kt_clear_tail(blk_n);
+                    score_kt_block(blk_n, [&](int32_t) { return blk_n; });
+                } else
                 for (int32_t t = 0; t < blk_n; ++t) {
                     fp16_to_fp32_vec(k_head + static_cast<size_t>(t_base + t) * head_dim, kf, head_dim);
                     int32_t q = 0;
@@ -1974,7 +2106,15 @@ void sparse_gqa_attend_group_avx2(
                 const int32_t blk_n = std::min<int32_t>(32, ntok - t_base);
                 for (int32_t q = 0; q < n_q; ++q) p_max[q] = -std::numeric_limits<float>::infinity();
 
-                if (nb == 4) {
+                if (use_vblk) {
+                    // prompt tiles: K rows dequantized to fp32 once per block, scored against fp32 queries
+                    for (int32_t t = 0; t < blk_n; ++t) {
+                        avx2_dequant_q8kv_fp32(k_head + static_cast<size_t>(t_base + t) * nb, kf, nb);
+                        kt_put_row(t, kf);
+                    }
+                    kt_clear_tail(blk_n);
+                    score_kt_block(blk_n, [&](int32_t) { return blk_n; });
+                } else if (nb == 4) {
                     // Ultra-fast specialized head_dim=128 offset-binary unsigned-K register-blocked 4-query K-scan:
                     // ZERO _mm256_sign_epi8 and ONLY 4 live K YMM registers (eliminates x86-64 register spills)!
                     for (int32_t t = 0; t < blk_n; ++t) {

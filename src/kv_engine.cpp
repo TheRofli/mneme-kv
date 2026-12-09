@@ -995,7 +995,8 @@ void MnemeKVEngine::run_attend_worker(
                 lk, hgs, pt, d, kq_scale,
                 group_spans[g].data(), static_cast<int32_t>(group_spans[g].size()),
                 batch_k16_.data(), batch_v16_.data(), n_kv, kh,
-                attn_sinks_fp32 ? sinks_local : nullptr
+                attn_sinks_fp32 ? sinks_local : nullptr,
+                /*prefill_tiles=*/true
             );
         }
     }
