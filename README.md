@@ -53,16 +53,18 @@ All profiles share the same `K8V4` page store (`2.29×` smaller than FP16). Spee
 ## With a GPU
 
 `mneme-kv` runs on the CPU, also next to a GPU. In the optional GPU Assist of
-[`mnemonic`](https://github.com/TheRofli/mnemonic) (at most 2 GB of VRAM) the model's dense weights go to the GPU while
-the KV cache stays with `mneme-kv` in RAM and on NVMe (`llama.cpp -nkvo`), so VRAM does not grow with the context.
-`mneme-kv` steps aside only when a layer's own KV cache is offloaded to the GPU; `mnemonic` does that only at shorter
-contexts, where the whole KV cache fits next to the weights. Generation at a 128K context (`Balanced`, 20% RAM / 80%
-NVMe, 2.4K-token prompts, RTX 4070 SUPER + Ryzen 7 5800XT):
+[`mnemonic`](https://github.com/TheRofli/mnemonic) (2 GB of VRAM at most, 2.5 GB for Qwen4's `MAX`), the model's
+dense weights go to the GPU, and the KV cache is split into three tiers. The last layers keep theirs in VRAM
+(`llama.cpp` cache, `q8_0`, attention on the GPU) as far as the preset allows. `mneme-kv` serves the other layers from
+RAM and NVMe (`-nkvo`, `LLAMA_KV_GPU_LAYERS=N`, `LLAMA_MNEME_KV_SPLIT=1`); its state save / load covers both. VRAM
+grows with the context only for those last layers. MiniCPM5 at 32K: 34.1 tok/s with the KV cache of 14 of 28 layers
+in VRAM, against 29.5 with all of it in RAM. Generation at a 128K context (`Balanced`, 20% RAM / 80% NVMe, 2.4K-token
+prompts, RTX 4070 SUPER + Ryzen 7 5800XT):
 
 | Model, 128K context | CPU only | GPU Assist `GENERATE` | GPU Assist `MAX` |
 | --- | ---: | ---: | ---: |
-| MiniCPM5-15B-A2.5B | 23.3 tok/s | **29.2 tok/s** *(1.0 GB VRAM)* | **29.2 tok/s** *(1.0 GB VRAM)* |
-| Qwen4-35B-A3B | 12.4 tok/s | **14.5 tok/s** *(1.4 GB VRAM)* | **18.2 tok/s** *(1.8 GB VRAM)* |
+| MiniCPM5-15B-A2.5B | 23.3 tok/s | **29.8 tok/s** *(1.0 GB VRAM)* | **32.1 tok/s** *(1.6 GB VRAM, KV of 7 of 28 layers in VRAM)* |
+| Qwen4-35B-A3B *(own MTP)* | 14.7 tok/s | **16.4 tok/s** *(1.3 GB VRAM)* | **24.9 tok/s** *(2.2 GB VRAM)* |
 
 ## Models
 

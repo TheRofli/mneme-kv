@@ -4,6 +4,29 @@ What changed in each version of `mneme-kv`, newest first. Binaries for released 
 [Releases](https://github.com/TheRofli/mneme-kv/releases) page; v4.2 and v4.3 are on `main` and ship inside
 [`mnemonic`](https://github.com/TheRofli/mnemonic).
 
+## The KV cache in three tiers in mnemonic v6.8.8
+
+*2026-12-11 · `llama.cpp` integration; no change to the library*
+
+- `mneme-kv` no longer needs every layer's KV cache. With `LLAMA_MNEME_KV_SPLIT=1` it serves the layers whose KV cache
+  is in RAM, and the other layers keep a `llama.cpp` cache on their device. With `-nkvo`,
+  `LLAMA_KV_GPU_LAYERS=N` keeps the KV cache of the last N layers in VRAM. Before, `mneme-kv` turned itself off as
+  soon as one layer's KV cache was offloaded. Slot save / restore writes the `mneme-kv` state and the standard layers'
+  cells.
+- In `mnemonic`'s GPU Assist the preset's leftover VRAM now holds the KV cache of the last layers. MiniCPM5,
+  tok/s by the number of 28 layers with their KV in VRAM:
+
+| Layers with their KV in VRAM | 0 | 9 | 18 | 27 |
+| --- | ---: | ---: | ---: | ---: |
+| 32K context | 29.7 *(1.05 GB)* | 32.6 *(1.24 GB)* | 35.0 *(1.30 GB)* | 36.9 *(1.59 GB)* |
+
+  At 128K: 29.4 → 32.1 tok/s with 9 layers (1.8 GB). Measured in `mnemonic v6.8.8`, 128K context:
+
+| Model, 128K context | CPU only | GPU Assist `GENERATE` | GPU Assist `MAX` |
+| --- | ---: | ---: | ---: |
+| MiniCPM5-15B-A2.5B | 23.3 tok/s | **29.8 tok/s** *(1.0 GB VRAM)* | **32.1 tok/s** *(1.6 GB VRAM, KV of 7 of 28 layers in VRAM)* |
+| Qwen4-35B-A3B *(own MTP)* | 14.7 tok/s | **16.4 tok/s** *(1.3 GB VRAM)* | **24.9 tok/s** *(2.2 GB VRAM)* |
+
 ## Next to GPU Assist in mnemonic v6.8.5–v6.8.6
 
 *2026-12-11 · no change to the library*

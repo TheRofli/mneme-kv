@@ -11,14 +11,19 @@ All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`
 
 ---
 
-## With GPU Assist in `mnemonic v6.8.6` (128K)
+## With GPU Assist in `mnemonic v6.8.8` (128K)
 
-`mneme-kv` on the CPU, the model's dense weights on an `RTX 4070 SUPER` (Vulkan, at most 2 GB), `Balanced`, 20% RAM / 80% NVMe, four 2.1K-2.8K-token prompts, 160 new tokens, mean of runs 2-4. Every preset and context: [`mnemonic` Benchmarks, section 9](https://github.com/TheRofli/mnemonic/blob/main/docs/BENCHMARKS.md#9-gpu-assist-mnemonic-v67-v686).
+`mneme-kv` on the CPU, the model's dense weights on an `RTX 4070 SUPER` (Vulkan, 2 GB at most, 2.5 GB for Qwen4's
+`MAX`), the KV cache of the last layers in VRAM where the preset has room, `Balanced`, 20% RAM / 80% NVMe, four
+2.1K-2.8K-token prompts, 160 new tokens, mean of runs 2-4. Every preset and context:
+[`mnemonic` Benchmarks, section 10](https://github.com/TheRofli/mnemonic/blob/main/docs/BENCHMARKS.md#10-gpu-assist-v688-qwen4s-own-mtp-25-gb-max-for-qwen4-three-tier-kv).
 
 | Model, 128K context | CPU only | GPU Assist `GENERATE` | GPU Assist `MAX` |
 | --- | ---: | ---: | ---: |
-| MiniCPM5-15B-A2.5B | 23.3 tok/s | **29.2 tok/s** *(1.0 GB VRAM)* | **29.2 tok/s** *(1.0 GB VRAM)* |
-| Qwen4-35B-A3B | 12.4 tok/s | **14.5 tok/s** *(1.4 GB VRAM)* | **18.2 tok/s** *(1.8 GB VRAM)* |
+| MiniCPM5-15B-A2.5B | 23.3 tok/s | **29.8 tok/s** *(1.0 GB VRAM)* | **32.1 tok/s** *(1.6 GB VRAM, KV of 7 of 28 layers in VRAM)* |
+| Qwen4-35B-A3B *(own MTP)* | 14.7 tok/s | **16.4 tok/s** *(1.3 GB VRAM)* | **24.9 tok/s** *(2.2 GB VRAM)* |
+
+v6.8.6, all of the KV cache in RAM: MiniCPM5 29.2 / 29.2, Qwen4 14.5 / 18.2 tok/s (CPU 12.4, no MTP).
 
 ---
 
