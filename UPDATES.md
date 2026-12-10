@@ -4,6 +4,20 @@ What changed in each version of `mneme-kv`, newest first. Binaries for released 
 [Releases](https://github.com/TheRofli/mneme-kv/releases) page; v4.2 and v4.3 are on `main` and ship inside
 [`mnemonic`](https://github.com/TheRofli/mnemonic).
 
+## Next to GPU Assist in mnemonic v6.8.5–v6.8.6
+
+*2026-12-11 · no change to the library*
+
+- At long contexts `mnemonic`'s GPU Assist now puts the model's dense weights on the GPU and leaves the KV cache and
+  attention with `mneme-kv` in RAM and on NVMe (`llama.cpp -nkvo`), so VRAM no longer grows with the context.
+- Qwen4's QSA indexer cache now stays with its operations on the CPU; before, every GPU layer copied the whole index
+  (63 MiB per layer at 128K) to the GPU twice per token. Measured in `mnemonic v6.8.6`, 128K context:
+
+| Model, 128K context | CPU only | GPU Assist `GENERATE` | GPU Assist `MAX` |
+| --- | ---: | ---: | ---: |
+| MiniCPM5-15B-A2.5B | 23.3 tok/s | **29.2 tok/s** *(1.0 GB VRAM)* | **29.2 tok/s** *(1.0 GB VRAM)* |
+| Qwen4-35B-A3B | 12.4 tok/s | **14.5 tok/s** *(1.4 GB VRAM)* | **18.2 tok/s** *(1.8 GB VRAM)* |
+
 ## v4.3 — prompt tiles
 
 *on `main`, not yet a binary release*

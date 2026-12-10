@@ -1,4 +1,4 @@
-# `mneme-kv` Benchmarks & Cross-Architecture Validation (`v1.0`–`v4.1`)
+# `mneme-kv` Benchmarks & Cross-Architecture Validation (`v1.0`–`v4.3`)
 
 All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`, `ibm-granite/granite-3.1-3b-a800m-instruct` MoE, `MiniCPM5-15B-A2.5B`, `Flint v1.1 40B-A2.5B`, `LFM2.5-24B-A2B`, and hybrid DeltaNet+QSA `Qwen4-35B-A3B` inside `TheRofli/mnemonic v6.0–v6.4`) and real hardware (`AMD Ryzen 7 5800XT` 8C/16T Dual-Channel DDR4-3200 + `Samsung SSD 970 EVO Plus 1TB NVMe`, Windows 11, `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING`).
 
@@ -8,6 +8,17 @@ All measurements below were collected on real models (`Qwen/Qwen2.5-7B-Instruct`
 > - **v3.0 Live `4K / 16K / 32K` + Offset-Binary AVX2 + `ggml-MT` + `StepReuse=4` + `12/12` RULER:** [`benchmarks/v30_live_speed_and_ruler.json`](benchmarks/v30_live_speed_and_ruler.json)
 > - **v2.1 Live `4K / 16K / 32K` + `K8V4` + Score-Adaptive + `Qwen4` MTP + `18/18` RULER:** [`benchmarks/v21_live_benchmarks.json`](benchmarks/v21_live_benchmarks.json)
 > - **v2.0 Live `llama.cpp` + `16K–32K` RULER JSONs:** [`benchmarks/v20_live_benchmarks.json`](benchmarks/v20_live_benchmarks.json), [`benchmarks/v20_ruler_eval.json`](benchmarks/v20_ruler_eval.json)
+
+---
+
+## With GPU Assist in `mnemonic v6.8.6` (128K)
+
+`mneme-kv` on the CPU, the model's dense weights on an `RTX 4070 SUPER` (Vulkan, at most 2 GB), `Balanced`, 20% RAM / 80% NVMe, four 2.1K-2.8K-token prompts, 160 new tokens, mean of runs 2-4. Every preset and context: [`mnemonic` Benchmarks, section 9](https://github.com/TheRofli/mnemonic/blob/main/docs/BENCHMARKS.md#9-gpu-assist-mnemonic-v67-v686).
+
+| Model, 128K context | CPU only | GPU Assist `GENERATE` | GPU Assist `MAX` |
+| --- | ---: | ---: | ---: |
+| MiniCPM5-15B-A2.5B | 23.3 tok/s | **29.2 tok/s** *(1.0 GB VRAM)* | **29.2 tok/s** *(1.0 GB VRAM)* |
+| Qwen4-35B-A3B | 12.4 tok/s | **14.5 tok/s** *(1.4 GB VRAM)* | **18.2 tok/s** *(1.8 GB VRAM)* |
 
 ---
 
