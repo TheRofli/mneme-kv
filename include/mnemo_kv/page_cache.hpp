@@ -7,7 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace mneme_kv {
+namespace mnemo_kv {
 
 // Adaptive Page Cache managing a fixed pool of RAM slots per (layer, head_group).
 // Implements our proven empirical Pareto finding:
@@ -426,4 +426,4 @@ private:
     std::unordered_map<int32_t, S3Entry> in_small_, in_main_;
 };
 
-} // namespace mneme_kv
+} // namespace mnemo_kv

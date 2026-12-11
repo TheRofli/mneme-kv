@@ -1,7 +1,7 @@
-// test_mneme_kv.cpp — Unit + Numeric Parity + Real Windows OVERLAPPED NVMe Integrity Tests
-#include "mneme_kv/mneme_kv.h"
-#include "mneme_kv/kv_engine.hpp"
-#include "mneme_kv/avx2_kernels.hpp"
+// test_mnemo_kv.cpp — Unit + Numeric Parity + Real Windows OVERLAPPED NVMe Integrity Tests
+#include "mnemo_kv/mnemo_kv.h"
+#include "mnemo_kv/kv_engine.hpp"
+#include "mnemo_kv/avx2_kernels.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +27,7 @@
     } \
 } while (0)
 
-using namespace mneme_kv;
+using namespace mnemo_kv;
 
 // Test 1: Exact Q4_0 & Q8_0 AVX2 MatVec numeric parity against dequantized scalar reference
 static void test_quant_matvec_parity() {
@@ -46,9 +46,9 @@ static void test_quant_matvec_parity() {
 
     SpinThreadPool pool(4);
     std::vector<float> out_fp32(R), out_q4(R), out_q8(R);
-    matvec_specq(pool, x.data(), W.data(), MNEME_KV_WQ_FP32, bias.data(), out_fp32.data(), R, C);
-    matvec_specq(pool, x.data(), Wq4.data(), MNEME_KV_WQ_Q4_0, bias.data(), out_q4.data(), R, C);
-    matvec_specq(pool, x.data(), Wq8.data(), MNEME_KV_WQ_Q8_0, bias.data(), out_q8.data(), R, C);
+    matvec_specq(pool, x.data(), W.data(), MNEMO_KV_WQ_FP32, bias.data(), out_fp32.data(), R, C);
+    matvec_specq(pool, x.data(), Wq4.data(), MNEMO_KV_WQ_Q4_0, bias.data(), out_q4.data(), R, C);
+    matvec_specq(pool, x.data(), Wq8.data(), MNEMO_KV_WQ_Q8_0, bias.data(), out_q8.data(), R, C);
 
     // Compute scalar reference for fp32 and check cosine similarity for Q4/Q8
     double max_fp32_err = 0.0, dot4 = 0.0, n4 = 0.0, n_ref = 0.0, dot8 = 0.0, n8 = 0.0;
@@ -115,7 +115,7 @@ static void test_gqa_attention_exact_parity() {
     cfg.head_dim = 128; cfg.page_tokens = 32; cfg.max_seq_len = 512;
     cfg.head_group_size = 2; cfg.ram_fraction = 1.0f; cfg.num_threads = 4;
 
-    MnemeKVEngine eng(cfg);
+    MnemoKVEngine eng(cfg);
     CHECK(eng.is_valid(), "Engine init failed");
 
     std::mt19937 rng(777);
@@ -190,7 +190,7 @@ static void test_adaptive_page_cache() {
 
 // Test 5: Real Windows OVERLAPPED|NO_BUFFERING NVMe Write -> Evict -> Async Prefetch -> Attend bit-for-bit parity!
 static void test_real_nvme_roundtrip_parity() {
-    std::string slab = "_mneme_kv_test_nvme_slab.bin";
+    std::string slab = "_mnemo_kv_test_nvme_slab.bin";
 
     EngineConfig cfg_ram;
     cfg_ram.num_layers = 4; cfg_ram.num_q_heads = 16; cfg_ram.num_kv_heads = 4;
@@ -204,8 +204,8 @@ static void test_real_nvme_roundtrip_parity() {
     cfg_nvme.nvme_slab_path = slab;
 
     {
-        MnemeKVEngine eng_ram(cfg_ram);
-        MnemeKVEngine eng_nvme(cfg_nvme);
+        MnemoKVEngine eng_ram(cfg_ram);
+        MnemoKVEngine eng_nvme(cfg_nvme);
         CHECK(eng_ram.is_valid() && eng_nvme.is_valid(), "Engine creation failed");
 
         std::mt19937 rng(20261206);
@@ -248,8 +248,8 @@ static void test_real_nvme_roundtrip_parity() {
         // 5b) Exact Async SpecQ_Q4_Mid Prefetch -> Attend parity (Pure-RAM vs Hybrid 25/75 NVMe!)
         double max_async_diff = 0.0;
         for (int32_t L = 0; L < cfg_ram.num_layers - 1; ++L) {
-            eng_ram.prefetch_next_mid(L, h_mid.data(), T, rms_w.data(), 1e-6f, Wq4.data(), MNEME_KV_WQ_Q4_0, nullptr);
-            eng_nvme.prefetch_next_mid(L, h_mid.data(), T, rms_w.data(), 1e-6f, Wq4.data(), MNEME_KV_WQ_Q4_0, nullptr);
+            eng_ram.prefetch_next_mid(L, h_mid.data(), T, rms_w.data(), 1e-6f, Wq4.data(), MNEMO_KV_WQ_Q4_0, nullptr);
+            eng_nvme.prefetch_next_mid(L, h_mid.data(), T, rms_w.data(), 1e-6f, Wq4.data(), MNEMO_KV_WQ_Q4_0, nullptr);
             CHECK(eng_ram.attend_layer(L + 1, q_rot.data(), out_ram.data(), false) == 0, "ram async attend");
             CHECK(eng_nvme.attend_layer(L + 1, q_rot.data(), out_nvme.data(), false) == 0, "nvme async attend");
             for (int32_t i = 0; i < H; ++i) max_async_diff = std::max<double>(max_async_diff, std::fabs(out_ram[i] - out_nvme[i]));
@@ -270,34 +270,34 @@ static void test_real_nvme_roundtrip_parity() {
 
 // Test 6: Pure C99 ABI roundtrip test
 static void test_c_abi() {
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 2; cfg.num_q_heads = 8; cfg.num_kv_heads = 4;
     cfg.head_dim = 64; cfg.max_seq_len = 256; cfg.ram_fraction = 1.0f; cfg.num_threads = 2;
 
-    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
-    CHECK(h != nullptr, "mneme_kv_create failed");
+    mnemo_kv_handle_t* h = mnemo_kv_create(&cfg);
+    CHECK(h != nullptr, "mnemo_kv_create failed");
     std::vector<float> kv(cfg.num_kv_heads * cfg.head_dim, 0.25f);
     for (int t = 0; t < 80; ++t) {
-        CHECK(mneme_kv_append_token_fp32(h, 0, kv.data(), kv.data()) == 0, "c append 0");
-        CHECK(mneme_kv_append_token_fp32(h, 1, kv.data(), kv.data()) == 0, "c append 1");
+        CHECK(mnemo_kv_append_token_fp32(h, 0, kv.data(), kv.data()) == 0, "c append 0");
+        CHECK(mnemo_kv_append_token_fp32(h, 1, kv.data(), kv.data()) == 0, "c append 1");
     }
-    CHECK(mneme_kv_seq_len(h, 0) == 80, "seq_len mismatch");
+    CHECK(mnemo_kv_seq_len(h, 0) == 80, "seq_len mismatch");
 
-    size_t qbytes = mneme_kv_quantized_bytes(512, 512, MNEME_KV_WQ_Q4_0);
+    size_t qbytes = mnemo_kv_quantized_bytes(512, 512, MNEMO_KV_WQ_Q4_0);
     CHECK(qbytes == 512ULL * 16ULL * 20ULL, "quantized_bytes mismatch");
     std::vector<float> W(512 * 512, 0.01f), x(512, 0.1f), out(512, 0.0f);
     std::vector<uint8_t> qbuf(qbytes);
-    CHECK(mneme_kv_quantize_wq(W.data(), 512, 512, MNEME_KV_WQ_Q4_0, qbuf.data()) == 0, "quantize_wq failed");
-    CHECK(mneme_kv_prefetch_next_mid(h, 0, x.data(), 80, nullptr, 1e-6f, qbuf.data(), MNEME_KV_WQ_Q4_0, nullptr) >= 0, "c prefetch");
-    CHECK(mneme_kv_attend_layer(h, 1, x.data(), out.data(), 0) == 0, "c attend");
+    CHECK(mnemo_kv_quantize_wq(W.data(), 512, 512, MNEMO_KV_WQ_Q4_0, qbuf.data()) == 0, "quantize_wq failed");
+    CHECK(mnemo_kv_prefetch_next_mid(h, 0, x.data(), 80, nullptr, 1e-6f, qbuf.data(), MNEMO_KV_WQ_Q4_0, nullptr) >= 0, "c prefetch");
+    CHECK(mnemo_kv_attend_layer(h, 1, x.data(), out.data(), 0) == 0, "c attend");
 
-    mneme_kv_stats_t st{};
-    mneme_kv_get_stats(h, &st);
+    mnemo_kv_stats_t st{};
+    mnemo_kv_get_stats(h, &st);
     CHECK(st.total_page_requests > 0 && st.ram_hits == st.total_page_requests, "c stats check");
-    mneme_kv_reset(h);
-    CHECK(mneme_kv_seq_len(h, 0) == 0, "c reset check");
-    mneme_kv_destroy(h);
+    mnemo_kv_reset(h);
+    CHECK(mnemo_kv_seq_len(h, 0) == 0, "c reset check");
+    mnemo_kv_destroy(h);
     std::cout << "[PASS] Test 6 (Pure C99 ABI): all entrypoints passed.\n";
 }
 
@@ -315,16 +315,16 @@ static void test_step_batch_causal_parity() {
     for (float& x : K) x = nd(rng);
     for (float& x : V) x = nd(rng);
 
-    std::string slab = "test_mneme_kv_batch_slab.bin";
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    std::string slab = "test_mnemo_kv_batch_slab.bin";
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv;
     cfg.head_dim = d; cfg.page_tokens = 16; cfg.max_seq_len = 256;
     cfg.head_group_size = 2; cfg.ram_fraction = 0.25f; cfg.sink_pages = 1; cfg.recent_pages = 1;
     cfg.num_threads = 2; cfg.nvme_slab_path = slab.c_str();
 
     {
-        mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+        mnemo_kv_handle_t* h = mnemo_kv_create(&cfg);
         CHECK(h != nullptr, "batch nvme create failed");
 
         std::vector<float> out_all(T * n_qh * d, 0.0f);
@@ -332,7 +332,7 @@ static void test_step_batch_causal_parity() {
         int32_t chunks[] = {37, 64, 55};
         int32_t pos = 0;
         for (int32_t c : chunks) {
-            CHECK(mneme_kv_step_batch_fp32(
+            CHECK(mnemo_kv_step_batch_fp32(
                 h, 0, pos, c,
                 Q.data() + pos * n_qh * d,
                 K.data() + pos * n_kv * d,
@@ -342,7 +342,7 @@ static void test_step_batch_causal_parity() {
             pos += c;
         }
         while (pos < T) {
-            CHECK(mneme_kv_step_batch_fp32(
+            CHECK(mnemo_kv_step_batch_fp32(
                 h, 0, pos, 1,
                 Q.data() + pos * n_qh * d,
                 K.data() + pos * n_kv * d,
@@ -351,7 +351,7 @@ static void test_step_batch_causal_parity() {
                 kq_scale, 512) == 0, "step_batch decode tok");
             pos += 1;
         }
-        CHECK(mneme_kv_seq_len(h, 0) == T, "batch final seq_len mismatch");
+        CHECK(mnemo_kv_seq_len(h, 0) == T, "batch final seq_len mismatch");
 
         // Exact FP64 causal attention reference (using fp16-quantized K/V to isolate math error)
         double max_err = 0.0;
@@ -384,7 +384,7 @@ static void test_step_batch_causal_parity() {
                 }
             }
         }
-        mneme_kv_destroy(h);
+        mnemo_kv_destroy(h);
         std::cout << "[PASS] Test 7 (step_batch_fp32 Causal Prefill+Decode Hybrid NVMe): max_fp64_err=" << max_err << "\n";
         CHECK(max_err < 1e-5, "step_batch_fp32 causal error too high!");
     }
@@ -395,7 +395,7 @@ static void test_step_batch_causal_parity() {
 #endif
 }
 
-// Test 8: mneme_kv_truncate mid-page rollback from NVMe-evicted page -> exact parity vs clean run
+// Test 8: mnemo_kv_truncate mid-page rollback from NVMe-evicted page -> exact parity vs clean run
 static void test_truncate_nvme_parity() {
     std::mt19937 rng(888);
     std::normal_distribution<float> nd(0.0f, 0.4f);
@@ -409,9 +409,9 @@ static void test_truncate_nvme_parity() {
     for (float& x : Q1) x = nd(rng); for (float& x : K1) x = nd(rng); for (float& x : V1) x = nd(rng);
     for (float& x : Q2) x = nd(rng); for (float& x : K2) x = nd(rng); for (float& x : V2) x = nd(rng);
 
-    std::string slab = "test_mneme_kv_trunc_slab.bin";
-    mneme_kv_config_t cfg_nvme, cfg_ref;
-    mneme_kv_default_config(&cfg_nvme);
+    std::string slab = "test_mnemo_kv_trunc_slab.bin";
+    mnemo_kv_config_t cfg_nvme, cfg_ref;
+    mnemo_kv_default_config(&cfg_nvme);
     cfg_nvme.num_layers = 1; cfg_nvme.num_q_heads = n_qh; cfg_nvme.num_kv_heads = n_kv;
     cfg_nvme.head_dim = d; cfg_nvme.page_tokens = 16; cfg_nvme.max_seq_len = 256;
     cfg_nvme.head_group_size = 2; cfg_nvme.ram_fraction = 0.25f; cfg_nvme.sink_pages = 1; cfg_nvme.recent_pages = 1;
@@ -422,27 +422,27 @@ static void test_truncate_nvme_parity() {
     cfg_ref.nvme_slab_path = nullptr;
 
     {
-        mneme_kv_handle_t* h_nvme = mneme_kv_create(&cfg_nvme);
-        mneme_kv_handle_t* h_ref  = mneme_kv_create(&cfg_ref);
+        mnemo_kv_handle_t* h_nvme = mnemo_kv_create(&cfg_nvme);
+        mnemo_kv_handle_t* h_ref  = mnemo_kv_create(&cfg_ref);
         CHECK(h_nvme && h_ref, "truncate handles create");
 
         std::vector<float> dummy(T_init * n_qh * d);
-        CHECK(mneme_kv_step_batch_fp32(h_nvme, 0, 0, T_init, Q1.data(), K1.data(), V1.data(), dummy.data(), kq_scale, 512) == 0, "nvme fill");
-        CHECK(mneme_kv_truncate(h_nvme, T_trunc) == 0, "nvme truncate to mid-page 75");
-        CHECK(mneme_kv_seq_len(h_nvme, 0) == T_trunc, "nvme seq_len after truncate");
+        CHECK(mnemo_kv_step_batch_fp32(h_nvme, 0, 0, T_init, Q1.data(), K1.data(), V1.data(), dummy.data(), kq_scale, 512) == 0, "nvme fill");
+        CHECK(mnemo_kv_truncate(h_nvme, T_trunc) == 0, "nvme truncate to mid-page 75");
+        CHECK(mnemo_kv_seq_len(h_nvme, 0) == T_trunc, "nvme seq_len after truncate");
 
-        CHECK(mneme_kv_step_batch_fp32(h_ref, 0, 0, T_trunc, Q1.data(), K1.data(), V1.data(), dummy.data(), kq_scale, 512) == 0, "ref fill");
+        CHECK(mnemo_kv_step_batch_fp32(h_ref, 0, 0, T_trunc, Q1.data(), K1.data(), V1.data(), dummy.data(), kq_scale, 512) == 0, "ref fill");
 
         std::vector<float> out_nvme(T_cont * n_qh * d), out_ref(T_cont * n_qh * d);
-        CHECK(mneme_kv_step_batch_fp32(h_nvme, 0, T_trunc, T_cont, Q2.data(), K2.data(), V2.data(), out_nvme.data(), kq_scale, 512) == 0, "nvme cont");
-        CHECK(mneme_kv_step_batch_fp32(h_ref,  0, T_trunc, T_cont, Q2.data(), K2.data(), V2.data(), out_ref.data(),  kq_scale, 512) == 0, "ref cont");
+        CHECK(mnemo_kv_step_batch_fp32(h_nvme, 0, T_trunc, T_cont, Q2.data(), K2.data(), V2.data(), out_nvme.data(), kq_scale, 512) == 0, "nvme cont");
+        CHECK(mnemo_kv_step_batch_fp32(h_ref,  0, T_trunc, T_cont, Q2.data(), K2.data(), V2.data(), out_ref.data(),  kq_scale, 512) == 0, "ref cont");
 
         double max_diff = 0.0;
         for (size_t i = 0; i < out_nvme.size(); ++i) {
             max_diff = std::max<double>(max_diff, std::fabs(out_nvme[i] - out_ref[i]));
         }
-        mneme_kv_destroy(h_nvme);
-        mneme_kv_destroy(h_ref);
+        mnemo_kv_destroy(h_nvme);
+        mnemo_kv_destroy(h_ref);
         std::cout << "[PASS] Test 8 (Truncate Mid-Page NVMe Rollback Parity): max_diff=" << max_diff << "\n";
         CHECK(max_diff < 1e-6, "Truncate rollback diverged from clean reference!");
     }
@@ -520,31 +520,31 @@ static void test_q8_kv_nvme_parity() {
     std::vector<float> Q(T * n_qh * d), K(T * n_kv * d), V(T * n_kv * d);
     for (auto& x : Q) x = nd(rng); for (auto& x : K) x = nd(rng); for (auto& x : V) x = nd(rng);
 
-    std::string slab = "test_mneme_kv_q8_slab.bin";
-    mneme_kv_config_t cfg_f16, cfg_q8;
-    mneme_kv_default_config(&cfg_f16);
+    std::string slab = "test_mnemo_kv_q8_slab.bin";
+    mnemo_kv_config_t cfg_f16, cfg_q8;
+    mnemo_kv_default_config(&cfg_f16);
     cfg_f16.num_layers = 1; cfg_f16.num_q_heads = n_qh; cfg_f16.num_kv_heads = n_kv;
     cfg_f16.head_dim = d; cfg_f16.page_tokens = 16; cfg_f16.max_seq_len = 256;
     cfg_f16.head_group_size = 2; cfg_f16.ram_fraction = 1.0f; cfg_f16.num_threads = 2;
-    cfg_f16.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg_f16.kv_quant_mode = MNEMO_KV_QUANT_FP16;
 
     cfg_q8 = cfg_f16;
     cfg_q8.ram_fraction = 0.25f;
     cfg_q8.sink_pages = 1; cfg_q8.recent_pages = 1;
     cfg_q8.nvme_slab_path = slab.c_str();
-    cfg_q8.kv_quant_mode = MNEME_KV_QUANT_Q8_0;
+    cfg_q8.kv_quant_mode = MNEMO_KV_QUANT_Q8_0;
 
     {
-        mneme_kv_handle_t* h_f16 = mneme_kv_create(&cfg_f16);
-        mneme_kv_handle_t* h_q8  = mneme_kv_create(&cfg_q8);
+        mnemo_kv_handle_t* h_f16 = mnemo_kv_create(&cfg_f16);
+        mnemo_kv_handle_t* h_q8  = mnemo_kv_create(&cfg_q8);
         CHECK(h_f16 && h_q8, "Q8 KV handle create failed");
 
         std::vector<float> out_f16(T * n_qh * d), out_q8(T * n_qh * d);
-        CHECK(mneme_kv_step_batch_fp32(h_f16, 0, 0, 128, Q.data(), K.data(), V.data(), out_f16.data(), kq_scale, 512) == 0, "f16 prefill");
-        CHECK(mneme_kv_step_batch_fp32(h_q8,  0, 0, 128, Q.data(), K.data(), V.data(), out_q8.data(),  kq_scale, 512) == 0, "q8 prefill");
+        CHECK(mnemo_kv_step_batch_fp32(h_f16, 0, 0, 128, Q.data(), K.data(), V.data(), out_f16.data(), kq_scale, 512) == 0, "f16 prefill");
+        CHECK(mnemo_kv_step_batch_fp32(h_q8,  0, 0, 128, Q.data(), K.data(), V.data(), out_q8.data(),  kq_scale, 512) == 0, "q8 prefill");
         for (int t = 128; t < T; ++t) {
-            CHECK(mneme_kv_step_batch_fp32(h_f16, 0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_f16.data() + t * n_qh * d, kq_scale, 512) == 0, "f16 dec");
-            CHECK(mneme_kv_step_batch_fp32(h_q8,  0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_q8.data()  + t * n_qh * d, kq_scale, 512) == 0, "q8 dec");
+            CHECK(mnemo_kv_step_batch_fp32(h_f16, 0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_f16.data() + t * n_qh * d, kq_scale, 512) == 0, "f16 dec");
+            CHECK(mnemo_kv_step_batch_fp32(h_q8,  0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_q8.data()  + t * n_qh * d, kq_scale, 512) == 0, "q8 dec");
         }
 
         double dot = 0.0, n1 = 0.0, n2 = 0.0, max_err = 0.0;
@@ -555,10 +555,10 @@ static void test_q8_kv_nvme_parity() {
             max_err = std::max<double>(max_err, std::fabs(out_f16[i] - out_q8[i]));
         }
         double cos_sim = dot / std::sqrt(n1 * n2);
-        mneme_kv_stats_t st{};
-        mneme_kv_get_stats(h_q8, &st);
-        mneme_kv_destroy(h_f16);
-        mneme_kv_destroy(h_q8);
+        mnemo_kv_stats_t st{};
+        mnemo_kv_get_stats(h_q8, &st);
+        mnemo_kv_destroy(h_f16);
+        mnemo_kv_destroy(h_q8);
         std::cout << "[PASS] Test 10 (Q8_0 KV Hybrid NVMe Parity): cos=" << cos_sim
                   << ", max_err=" << max_err << ", ssd_writes=" << st.total_ssd_writes << "\n";
         CHECK(cos_sim > 0.9990 && max_err < 0.02, "Q8_0 KV accuracy too low!");
@@ -580,8 +580,8 @@ static void test_cross_step_prefetch_exact_parity() {
     const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
 
     std::string slab_a = "test_cs_pf_a.bin", slab_b = "test_cs_pf_b.bin";
-    mneme_kv_config_t cfg_sync, cfg_pf;
-    mneme_kv_default_config(&cfg_sync);
+    mnemo_kv_config_t cfg_sync, cfg_pf;
+    mnemo_kv_default_config(&cfg_sync);
     cfg_sync.num_layers = L_N; cfg_sync.num_q_heads = n_qh; cfg_sync.num_kv_heads = n_kv;
     cfg_sync.head_dim = d; cfg_sync.page_tokens = 16; cfg_sync.max_seq_len = 640;
     cfg_sync.head_group_size = 2; cfg_sync.attn_budget_frac = 0.25f;
@@ -594,15 +594,15 @@ static void test_cross_step_prefetch_exact_parity() {
     cfg_pf.enable_cross_step_prefetch = 1;
 
     {
-        mneme_kv_handle_t* h_sync = mneme_kv_create(&cfg_sync);
-        mneme_kv_handle_t* h_pf   = mneme_kv_create(&cfg_pf);
+        mnemo_kv_handle_t* h_sync = mnemo_kv_create(&cfg_sync);
+        mnemo_kv_handle_t* h_pf   = mnemo_kv_create(&cfg_pf);
         CHECK(h_sync && h_pf, "cross-step handles create");
 
         std::vector<float> Qp(T_pre * n_qh * d), Kp(T_pre * n_kv * d), Vp(T_pre * n_kv * d), Op(T_pre * n_qh * d);
         for (auto& x : Qp) x = nd(rng); for (auto& x : Kp) x = nd(rng); for (auto& x : Vp) x = nd(rng);
         for (int L = 0; L < L_N; ++L) {
-            CHECK(mneme_kv_step_batch_fp32(h_sync, L, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 0) == 0, "sync pre");
-            CHECK(mneme_kv_step_batch_fp32(h_pf,   L, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 0) == 0, "pf pre");
+            CHECK(mnemo_kv_step_batch_fp32(h_sync, L, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 0) == 0, "sync pre");
+            CHECK(mnemo_kv_step_batch_fp32(h_pf,   L, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 0) == 0, "pf pre");
         }
 
         double max_diff = 0.0;
@@ -610,13 +610,13 @@ static void test_cross_step_prefetch_exact_parity() {
         for (int t = 0; t < T_dec; ++t) {
             for (auto& x : qt) x = nd(rng); for (auto& x : kt) x = nd(rng); for (auto& x : vt) x = nd(rng);
             for (int L = 0; L < L_N; ++L) {
-                CHECK(mneme_kv_step_batch_fp32(h_sync, L, T_pre + t, 1, qt.data(), kt.data(), vt.data(), os.data(), kq_scale, 0) == 0, "sync dec");
-                CHECK(mneme_kv_step_batch_fp32(h_pf,   L, T_pre + t, 1, qt.data(), kt.data(), vt.data(), op.data(), kq_scale, 0) == 0, "pf dec");
+                CHECK(mnemo_kv_step_batch_fp32(h_sync, L, T_pre + t, 1, qt.data(), kt.data(), vt.data(), os.data(), kq_scale, 0) == 0, "sync dec");
+                CHECK(mnemo_kv_step_batch_fp32(h_pf,   L, T_pre + t, 1, qt.data(), kt.data(), vt.data(), op.data(), kq_scale, 0) == 0, "pf dec");
                 for (size_t i = 0; i < os.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(os[i] - op[i]));
             }
         }
-        mneme_kv_destroy(h_sync);
-        mneme_kv_destroy(h_pf);
+        mnemo_kv_destroy(h_sync);
+        mnemo_kv_destroy(h_pf);
         std::cout << "[PASS] Test 11 (Cross-Step Async Prefetch Exact Parity): max_diff=" << max_diff << "\n";
         CHECK(max_diff < 1e-6, "Cross-step async prefetch altered output!");
     }
@@ -635,9 +635,9 @@ static void test_qsa_external_index_nvme() {
     const int32_t T = 256, n_qh = 8, n_kv = 2, d = 256;
     const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
 
-    std::string slab = "test_mneme_kv_qsa.bin";
-    mneme_kv_config_t cfg_ram, cfg_nvme;
-    mneme_kv_default_config(&cfg_ram);
+    std::string slab = "test_mnemo_kv_qsa.bin";
+    mnemo_kv_config_t cfg_ram, cfg_nvme;
+    mnemo_kv_default_config(&cfg_ram);
     cfg_ram.num_layers = 2; cfg_ram.num_q_heads = n_qh; cfg_ram.num_kv_heads = n_kv;
     cfg_ram.head_dim = d; cfg_ram.page_tokens = 32; cfg_ram.max_seq_len = 512;
     cfg_ram.head_group_size = 2; cfg_ram.sink_pages = 1; cfg_ram.recent_pages = 1;
@@ -648,15 +648,15 @@ static void test_qsa_external_index_nvme() {
     cfg_nvme.nvme_slab_path = slab.c_str();
 
     {
-        mneme_kv_handle_t* h_ram  = mneme_kv_create(&cfg_ram);
-        mneme_kv_handle_t* h_nvme = mneme_kv_create(&cfg_nvme);
+        mnemo_kv_handle_t* h_ram  = mnemo_kv_create(&cfg_ram);
+        mnemo_kv_handle_t* h_nvme = mnemo_kv_create(&cfg_nvme);
         CHECK(h_ram && h_nvme, "QSA handle create");
 
         std::vector<float> Qp(T * n_qh * d), Kp(T * n_kv * d), Vp(T * n_kv * d), Op(T * n_qh * d);
         for (auto& x : Qp) x = nd(rng); for (auto& x : Kp) x = nd(rng); for (auto& x : Vp) x = nd(rng);
         for (int L = 0; L < 2; ++L) {
-            CHECK(mneme_kv_step_batch_fp32(h_ram,  L, 0, T, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 512) == 0, "qsa ram fill");
-            CHECK(mneme_kv_step_batch_fp32(h_nvme, L, 0, T, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 512) == 0, "qsa nvme fill");
+            CHECK(mnemo_kv_step_batch_fp32(h_ram,  L, 0, T, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 512) == 0, "qsa ram fill");
+            CHECK(mnemo_kv_step_batch_fp32(h_nvme, L, 0, T, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 512) == 0, "qsa nvme fill");
         }
 
         // External QSA selects cells from evicted pages 1 and 4 (tokens 32..63 and 128..159)
@@ -668,12 +668,12 @@ static void test_qsa_external_index_nvme() {
         for (auto& x : qt) x = nd(rng); for (auto& x : kt) x = nd(rng); for (auto& x : vt) x = nd(rng);
         double max_diff = 0.0;
         for (int L = 0; L < 2; ++L) {
-            CHECK(mneme_kv_step_batch_qsa_fp32(h_ram,  L, T, 1, qt.data(), kt.data(), vt.data(), oram.data(),  kq_scale, 0, sel_cells.data(), static_cast<int32_t>(sel_cells.size())) == 0, "qsa ram");
-            CHECK(mneme_kv_step_batch_qsa_fp32(h_nvme, L, T, 1, qt.data(), kt.data(), vt.data(), onvme.data(), kq_scale, 0, sel_cells.data(), static_cast<int32_t>(sel_cells.size())) == 0, "qsa nvme");
+            CHECK(mnemo_kv_step_batch_qsa_fp32(h_ram,  L, T, 1, qt.data(), kt.data(), vt.data(), oram.data(),  kq_scale, 0, sel_cells.data(), static_cast<int32_t>(sel_cells.size())) == 0, "qsa ram");
+            CHECK(mnemo_kv_step_batch_qsa_fp32(h_nvme, L, T, 1, qt.data(), kt.data(), vt.data(), onvme.data(), kq_scale, 0, sel_cells.data(), static_cast<int32_t>(sel_cells.size())) == 0, "qsa nvme");
             for (size_t i = 0; i < oram.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(oram[i] - onvme[i]));
         }
-        mneme_kv_destroy(h_ram);
-        mneme_kv_destroy(h_nvme);
+        mnemo_kv_destroy(h_ram);
+        mnemo_kv_destroy(h_nvme);
         std::cout << "[PASS] Test 12 (QSA External-Index D=256 Hybrid NVMe Parity): max_diff=" << max_diff << "\n";
         CHECK(max_diff < 1e-6, "QSA NVMe parity mismatch!");
     }
@@ -700,9 +700,9 @@ static void test_gqa_tiled_exact_parity() {
     cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv;
     cfg.head_dim = d; cfg.page_tokens = 32; cfg.max_seq_len = 256;
     cfg.head_group_size = 4; cfg.ram_fraction = 1.0f; cfg.num_threads = 4;
-    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.kv_quant_mode = MNEMO_KV_QUANT_FP16;
 
-    MnemeKVEngine eng(cfg);
+    MnemoKVEngine eng(cfg);
     std::vector<float> out1(T_pre * n_qh * d), out2(T_batch * n_qh * d);
     CHECK(eng.step_batch_fp32(0, 0, T_pre, Q1.data(), K1.data(), V1.data(), out1.data(), kq_scale, 256) == 0, "tiled prefill");
     CHECK(eng.step_batch_fp32(0, T_pre, T_batch, Q2.data(), K2.data(), V2.data(), out2.data(), kq_scale, 256) == 0, "tiled cont");
@@ -759,31 +759,31 @@ static void test_k8v4_kv_nvme_parity() {
     std::vector<float> Q(T * n_qh * d), K(T * n_kv * d), V(T * n_kv * d);
     for (auto& x : Q) x = nd(rng); for (auto& x : K) x = nd(rng); for (auto& x : V) x = nd(rng);
 
-    std::string slab = "test_mneme_kv_k8v4_slab.bin";
-    mneme_kv_config_t cfg_f16, cfg_k8v4;
-    mneme_kv_default_config(&cfg_f16);
+    std::string slab = "test_mnemo_kv_k8v4_slab.bin";
+    mnemo_kv_config_t cfg_f16, cfg_k8v4;
+    mnemo_kv_default_config(&cfg_f16);
     cfg_f16.num_layers = 1; cfg_f16.num_q_heads = n_qh; cfg_f16.num_kv_heads = n_kv;
     cfg_f16.head_dim = d; cfg_f16.page_tokens = 32; cfg_f16.max_seq_len = 256;
     cfg_f16.head_group_size = 4; cfg_f16.ram_fraction = 1.0f; cfg_f16.num_threads = 4;
-    cfg_f16.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg_f16.kv_quant_mode = MNEMO_KV_QUANT_FP16;
 
     cfg_k8v4 = cfg_f16;
     cfg_k8v4.ram_fraction = 0.25f;
     cfg_k8v4.sink_pages = 1; cfg_k8v4.recent_pages = 1;
     cfg_k8v4.nvme_slab_path = slab.c_str();
-    cfg_k8v4.kv_quant_mode = MNEME_KV_QUANT_K8V4;
+    cfg_k8v4.kv_quant_mode = MNEMO_KV_QUANT_K8V4;
 
     {
-        mneme_kv_handle_t* h_f16  = mneme_kv_create(&cfg_f16);
-        mneme_kv_handle_t* h_k8v4 = mneme_kv_create(&cfg_k8v4);
+        mnemo_kv_handle_t* h_f16  = mnemo_kv_create(&cfg_f16);
+        mnemo_kv_handle_t* h_k8v4 = mnemo_kv_create(&cfg_k8v4);
         CHECK(h_f16 && h_k8v4, "K8V4 KV handle create failed");
 
         std::vector<float> out_f16(T * n_qh * d), out_k8v4(T * n_qh * d);
-        CHECK(mneme_kv_step_batch_fp32(h_f16,  0, 0, 128, Q.data(), K.data(), V.data(), out_f16.data(),  kq_scale, 512) == 0, "f16 prefill");
-        CHECK(mneme_kv_step_batch_fp32(h_k8v4, 0, 0, 128, Q.data(), K.data(), V.data(), out_k8v4.data(), kq_scale, 512) == 0, "k8v4 prefill");
+        CHECK(mnemo_kv_step_batch_fp32(h_f16,  0, 0, 128, Q.data(), K.data(), V.data(), out_f16.data(),  kq_scale, 512) == 0, "f16 prefill");
+        CHECK(mnemo_kv_step_batch_fp32(h_k8v4, 0, 0, 128, Q.data(), K.data(), V.data(), out_k8v4.data(), kq_scale, 512) == 0, "k8v4 prefill");
         for (int t = 128; t < T; ++t) {
-            CHECK(mneme_kv_step_batch_fp32(h_f16,  0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_f16.data()  + t * n_qh * d, kq_scale, 512) == 0, "f16 dec");
-            CHECK(mneme_kv_step_batch_fp32(h_k8v4, 0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_k8v4.data() + t * n_qh * d, kq_scale, 512) == 0, "k8v4 dec");
+            CHECK(mnemo_kv_step_batch_fp32(h_f16,  0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_f16.data()  + t * n_qh * d, kq_scale, 512) == 0, "f16 dec");
+            CHECK(mnemo_kv_step_batch_fp32(h_k8v4, 0, t, 1, Q.data() + t * n_qh * d, K.data() + t * n_kv * d, V.data() + t * n_kv * d, out_k8v4.data() + t * n_qh * d, kq_scale, 512) == 0, "k8v4 dec");
         }
 
         double dot = 0.0, n1 = 0.0, n2 = 0.0;
@@ -793,10 +793,10 @@ static void test_k8v4_kv_nvme_parity() {
             n2 += out_k8v4[i] * out_k8v4[i];
         }
         double cos_sim = dot / std::sqrt(n1 * n2);
-        mneme_kv_stats_t st{};
-        mneme_kv_get_stats(h_k8v4, &st);
-        mneme_kv_destroy(h_f16);
-        mneme_kv_destroy(h_k8v4);
+        mnemo_kv_stats_t st{};
+        mnemo_kv_get_stats(h_k8v4, &st);
+        mnemo_kv_destroy(h_f16);
+        mnemo_kv_destroy(h_k8v4);
         std::cout << "[PASS] Test 14 (v2.1 K8V4 Asymmetric Hybrid NVMe Parity): cos=" << cos_sim
                   << ", ssd_writes=" << st.total_ssd_writes << ", bytes_wr=" << st.ssd_bytes_written << "\n";
         CHECK(cos_sim > 0.990, "K8V4 cosine similarity too low!");
@@ -839,40 +839,40 @@ static void test_adaptive_budget_and_mtp_rollback() {
     std::normal_distribution<float> nd(0.0f, 0.4f);
     const int32_t n_qh = 16, n_kv = 2, d = 256;
     const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
-    mneme_kv_config_t mc;
-    mneme_kv_default_config(&mc);
+    mnemo_kv_config_t mc;
+    mnemo_kv_default_config(&mc);
     mc.num_layers = 2; mc.num_q_heads = n_qh; mc.num_kv_heads = n_kv; mc.head_dim = d;
     mc.page_tokens = 32; mc.max_seq_len = 256; mc.head_group_size = 2;
-    mc.ram_fraction = 1.0f; mc.num_threads = 4; mc.kv_quant_mode = MNEME_KV_QUANT_K8V4;
+    mc.ram_fraction = 1.0f; mc.num_threads = 4; mc.kv_quant_mode = MNEMO_KV_QUANT_K8V4;
 
-    mneme_kv_handle_t* h_mtp = mneme_kv_create(&mc);
-    mneme_kv_handle_t* h_ref = mneme_kv_create(&mc);
+    mnemo_kv_handle_t* h_mtp = mnemo_kv_create(&mc);
+    mnemo_kv_handle_t* h_ref = mnemo_kv_create(&mc);
     CHECK(h_mtp && h_ref, "MTP handles create");
 
     std::vector<float> Qp(63 * n_qh * d), Kp(63 * n_kv * d), Vp(63 * n_kv * d), Op(63 * n_qh * d);
     for (auto& x : Qp) x = nd(rng); for (auto& x : Kp) x = nd(rng); for (auto& x : Vp) x = nd(rng);
     for (int L = 0; L < 2; ++L) {
-        CHECK(mneme_kv_step_batch_fp32(h_mtp, L, 0, 63, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 256) == 0, "mtp pre");
-        CHECK(mneme_kv_step_batch_fp32(h_ref, L, 0, 63, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 256) == 0, "ref pre");
+        CHECK(mnemo_kv_step_batch_fp32(h_mtp, L, 0, 63, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 256) == 0, "mtp pre");
+        CHECK(mnemo_kv_step_batch_fp32(h_ref, L, 0, 63, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 256) == 0, "ref pre");
     }
     // Verify 2 tokens across page boundary (63, 64), reject token 64, then verify new token at 64!
     std::vector<float> Qv(2 * n_qh * d), Kv(2 * n_kv * d), Vv(2 * n_kv * d), Ov(2 * n_qh * d);
     for (auto& x : Qv) x = nd(rng); for (auto& x : Kv) x = nd(rng); for (auto& x : Vv) x = nd(rng);
     for (int L = 0; L < 2; ++L) {
-        CHECK(mneme_kv_step_batch_fp32(h_mtp, L, 63, 2, Qv.data(), Kv.data(), Vv.data(), Ov.data(), kq_scale, 256) == 0, "mtp n=2");
-        CHECK(mneme_kv_step_batch_fp32(h_ref, L, 63, 1, Qv.data(), Kv.data(), Vv.data(), Ov.data(), kq_scale, 256) == 0, "ref n=1");
+        CHECK(mnemo_kv_step_batch_fp32(h_mtp, L, 63, 2, Qv.data(), Kv.data(), Vv.data(), Ov.data(), kq_scale, 256) == 0, "mtp n=2");
+        CHECK(mnemo_kv_step_batch_fp32(h_ref, L, 63, 1, Qv.data(), Kv.data(), Vv.data(), Ov.data(), kq_scale, 256) == 0, "ref n=1");
     }
     // Next step arrives at pos0=64 (auto-truncating rejected draft token 64 in h_mtp!)
     std::vector<float> Qn(n_qh * d), Kn(n_kv * d), Vn(n_kv * d), O_mtp(n_qh * d), O_ref(n_qh * d);
     for (auto& x : Qn) x = nd(rng); for (auto& x : Kn) x = nd(rng); for (auto& x : Vn) x = nd(rng);
     double max_diff = 0.0;
     for (int L = 0; L < 2; ++L) {
-        CHECK(mneme_kv_step_batch_fp32(h_mtp, L, 64, 1, Qn.data(), Kn.data(), Vn.data(), O_mtp.data(), kq_scale, 256) == 0, "mtp next");
-        CHECK(mneme_kv_step_batch_fp32(h_ref, L, 64, 1, Qn.data(), Kn.data(), Vn.data(), O_ref.data(), kq_scale, 256) == 0, "ref next");
+        CHECK(mnemo_kv_step_batch_fp32(h_mtp, L, 64, 1, Qn.data(), Kn.data(), Vn.data(), O_mtp.data(), kq_scale, 256) == 0, "mtp next");
+        CHECK(mnemo_kv_step_batch_fp32(h_ref, L, 64, 1, Qn.data(), Kn.data(), Vn.data(), O_ref.data(), kq_scale, 256) == 0, "ref next");
         for (size_t i = 0; i < O_mtp.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(O_mtp[i] - O_ref[i]));
     }
-    mneme_kv_destroy(h_mtp);
-    mneme_kv_destroy(h_ref);
+    mnemo_kv_destroy(h_mtp);
+    mnemo_kv_destroy(h_ref);
     std::cout << "[PASS] Test 15 (v2.1 Adaptive Budget + MTP n=2 Boundary Rollback): local_pages="
               << sel_local[0].size() << "/32, rollback_max_diff=" << max_diff << "\n";
     CHECK(max_diff < 1e-6, "MTP boundary rollback diverged!");
@@ -891,27 +891,27 @@ static void test_v30_cooperative_mt_and_step_reuse() {
     for (auto& x : Qd) x = nd(rng); for (auto& x : Kd) x = nd(rng); for (auto& x : Vd) x = nd(rng);
 
     for (int32_t nth : {3, 4}) {
-        mneme_kv_config_t cfg;
-        mneme_kv_default_config(&cfg);
+        mnemo_kv_config_t cfg;
+        mnemo_kv_default_config(&cfg);
         cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv;
         cfg.head_dim = d; cfg.page_tokens = 32; cfg.max_seq_len = 1024;
         cfg.head_group_size = 2; cfg.ram_fraction = 1.0f; cfg.num_threads = 1;
-        cfg.kv_quant_mode = MNEME_KV_QUANT_K8V4; cfg.attn_budget_frac = 0.25f;
+        cfg.kv_quant_mode = MNEMO_KV_QUANT_K8V4; cfg.attn_budget_frac = 0.25f;
         cfg.step_reuse_interval = 4;
 
-        mneme_kv_handle_t* h_ref = mneme_kv_create(&cfg);
-        mneme_kv_handle_t* h_mt  = mneme_kv_create(&cfg);
+        mnemo_kv_handle_t* h_ref = mnemo_kv_create(&cfg);
+        mnemo_kv_handle_t* h_mt  = mnemo_kv_create(&cfg);
         CHECK(h_ref && h_mt, "v3.0 MT handle create");
 
         std::vector<float> out_ref(T_pre * n_qh * d), out_mt(T_pre * n_qh * d);
-        CHECK(mneme_kv_step_batch_fp32(h_ref, 0, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), out_ref.data(), kq_scale, 256) == 0, "ref prefill");
+        CHECK(mnemo_kv_step_batch_fp32(h_ref, 0, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), out_ref.data(), kq_scale, 256) == 0, "ref prefill");
 
         auto run_mt_step = [&](int32_t pos0, int32_t nt, const float* q, const float* k, const float* v, float* o) {
             std::vector<std::thread> ts;
             std::atomic<int> err{0};
             for (int32_t t = 0; t < nth; ++t) {
                 ts.emplace_back([&, t] {
-                    int rc = mneme_kv_step_batch_mt_fp32(h_mt, 0, pos0, nt, q, k, v, o, kq_scale, 256, t, nth);
+                    int rc = mnemo_kv_step_batch_mt_fp32(h_mt, 0, pos0, nt, q, k, v, o, kq_scale, 256, t, nth);
                     if (rc != 0) err.store(rc);
                 });
             }
@@ -929,19 +929,19 @@ static void test_v30_cooperative_mt_and_step_reuse() {
             const float* q = Qd.data() + static_cast<size_t>(t) * n_qh * d;
             const float* k = Kd.data() + static_cast<size_t>(t) * n_kv * d;
             const float* v = Vd.data() + static_cast<size_t>(t) * n_kv * d;
-            CHECK(mneme_kv_step_batch_fp32(h_ref, 0, T_pre + t, 1, q, k, v, od_ref.data(), kq_scale, 256) == 0, "ref dec");
+            CHECK(mnemo_kv_step_batch_fp32(h_ref, 0, T_pre + t, 1, q, k, v, od_ref.data(), kq_scale, 256) == 0, "ref dec");
             run_mt_step(T_pre + t, 1, q, k, v, od_mt.data());
             for (size_t i = 0; i < od_ref.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(od_ref[i] - od_mt[i]));
         }
         // Verify truncate cleanly resets step reuse state and stays exact
-        CHECK(mneme_kv_truncate(h_ref, T_pre + 2) == 0, "ref trunc");
-        CHECK(mneme_kv_truncate(h_mt,  T_pre + 2) == 0, "mt trunc");
-        CHECK(mneme_kv_step_batch_fp32(h_ref, 0, T_pre + 2, 1, Qd.data(), Kd.data(), Vd.data(), od_ref.data(), kq_scale, 256) == 0, "ref post-trunc");
+        CHECK(mnemo_kv_truncate(h_ref, T_pre + 2) == 0, "ref trunc");
+        CHECK(mnemo_kv_truncate(h_mt,  T_pre + 2) == 0, "mt trunc");
+        CHECK(mnemo_kv_step_batch_fp32(h_ref, 0, T_pre + 2, 1, Qd.data(), Kd.data(), Vd.data(), od_ref.data(), kq_scale, 256) == 0, "ref post-trunc");
         run_mt_step(T_pre + 2, 1, Qd.data(), Kd.data(), Vd.data(), od_mt.data());
         for (size_t i = 0; i < od_ref.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(od_ref[i] - od_mt[i]));
 
-        mneme_kv_destroy(h_ref);
-        mneme_kv_destroy(h_mt);
+        mnemo_kv_destroy(h_ref);
+        mnemo_kv_destroy(h_mt);
         std::cout << "[PASS] Test 16 (v3.0 Cooperative MT nth=" << nth << " + Offset-Binary K + StepReuse=4): max_diff=" << max_diff << "\n";
         CHECK(max_diff < 1e-5, "v3.0 MT decode/truncate diverged from single-thread!");
     }
@@ -949,8 +949,8 @@ static void test_v30_cooperative_mt_and_step_reuse() {
 
 // Test 17: v4.0 Sub-Linear Constant-Time Budget Cap (`max_budget_pages`) + HiSparse RAM LRU Cap (`max_ram_pages`)
 static void test_v40_constant_budget_and_ram_cap() {
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 1; cfg.num_q_heads = 16; cfg.num_kv_heads = 2;
     cfg.head_dim = 128; cfg.page_tokens = 32; cfg.max_seq_len = 131072; // 4096 pages (128K!)
     cfg.head_group_size = 2; cfg.attn_budget_frac = 0.125f;
@@ -1062,18 +1062,18 @@ static void test_v40_freekv_cosine_guard() {
     CHECK(cos_same > 0.99f && cos_orth < 0.01f, "query_cosine_similarity_avx2 accuracy failed!");
 
     // Build 1024-token cache with Needle A in page 5 (first 64 dims) and Needle B in page 15 (last 64 dims)
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv;
     cfg.head_dim = d; cfg.page_tokens = 32; cfg.max_seq_len = 2048;
     cfg.head_group_size = 2; cfg.attn_budget_frac = 0.25f;
     cfg.max_budget_pages = 10; cfg.sink_pages = 2; cfg.recent_pages = 4;
     cfg.ram_fraction = 1.0f; cfg.num_threads = 1;
-    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.kv_quant_mode = MNEMO_KV_QUANT_FP16;
     cfg.step_reuse_interval = 8;
     cfg.reuse_cosine_thresh = 0.85f;
 
-    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    mnemo_kv_handle_t* h = mnemo_kv_create(&cfg);
     CHECK(h != nullptr, "FreeKV guard handle create");
 
     const int32_t T_pre = 1024;
@@ -1088,18 +1088,18 @@ static void test_v40_freekv_cosine_guard() {
             }
         }
     }
-    CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 256) == 0, "freekv pre");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), Op.data(), kq_scale, 256) == 0, "freekv pre");
 
     std::vector<float> k_zero(n_kv * d, 0.0f), v_zero(n_kv * d, 0.0f), o1(n_qh * d), o2(n_qh * d);
     // Step 1: Query points to Needle A (page 5) -> arms step_reuse_interval = 8!
-    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, q1.data(), k_zero.data(), v_zero.data(), o1.data(), kq_scale, 256) == 0, "freekv step1");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, T_pre, 1, q1.data(), k_zero.data(), v_zero.data(), o1.data(), kq_scale, 256) == 0, "freekv step1");
     // Step 2 (IMMEDIATELY next step, while reuse_countdown == 7!): Query shifts orthogonally to Needle B (page 15)!
     // Without cosine guard, blind reuse would miss page 15 and return ~0; WITH cosine guard, cos=0 < 0.85 triggers fresh Quest and retrieves -10!
-    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre + 1, 1, q_orth.data(), k_zero.data(), v_zero.data(), o2.data(), kq_scale, 256) == 0, "freekv step2");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, T_pre + 1, 1, q_orth.data(), k_zero.data(), v_zero.data(), o2.data(), kq_scale, 256) == 0, "freekv step2");
     CHECK(o1[0] > 5.0f, "Step 1 failed to retrieve Needle A!");
     CHECK(o2[64] < -5.0f, "FreeKV cosine guard failed to trigger fresh Quest on orthogonal focus shift!");
 
-    mneme_kv_destroy(h);
+    mnemo_kv_destroy(h);
     std::cout << "[PASS] Test 19 (v4.0 FreeKV Query-Cosine Guard): cos_same=" << cos_same
               << ", cos_orth=" << cos_orth << ", needleA_out=" << o1[0] << ", needleB_out=" << o2[64] << "\n";
 }
@@ -1118,14 +1118,14 @@ static void test_v40_attn_sinks_exact_parity() {
     for (auto& x : Qd) x = nd(rng); for (auto& x : Kd) x = nd(rng); for (auto& x : Vd) x = nd(rng);
     for (int h = 0; h < n_qh; ++h) sinks[h] = -2.0f + 0.35f * h; // covers both s < max and s > max!
 
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv;
     cfg.head_dim = d; cfg.page_tokens = 32; cfg.max_seq_len = 256;
     cfg.head_group_size = 4; cfg.ram_fraction = 1.0f; cfg.num_threads = 1;
-    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.kv_quant_mode = MNEMO_KV_QUANT_FP16;
 
-    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    mnemo_kv_handle_t* h = mnemo_kv_create(&cfg);
     CHECK(h != nullptr, "sinks handle create");
     std::vector<float> Op(T_pre * n_qh * d), Od(T_dec * n_qh * d);
 
@@ -1134,7 +1134,7 @@ static void test_v40_attn_sinks_exact_parity() {
         std::atomic<int> err{0};
         for (int t = 0; t < 4; ++t) {
             ts.emplace_back([&, t] {
-                int rc = mneme_kv_step_batch_sinks_mt_fp32(h, 0, pos0, nt, q, k, v, o, kq_scale, 256, sinks.data(), t, 4);
+                int rc = mnemo_kv_step_batch_sinks_mt_fp32(h, 0, pos0, nt, q, k, v, o, kq_scale, 256, sinks.data(), t, 4);
                 if (rc != 0) err.store(rc);
             });
         }
@@ -1182,7 +1182,7 @@ static void test_v40_attn_sinks_exact_parity() {
             }
         }
     }
-    mneme_kv_destroy(h);
+    mnemo_kv_destroy(h);
     std::cout << "[PASS] Test 20 (v4.0 Native attn_sinks Softmax Exact FP64 Parity, 32Q/4KV Flint shape): max_err=" << max_err << "\n";
     CHECK(max_err < 1e-5, "attn_sinks attention diverged from FP64 reference!");
 }
@@ -1195,8 +1195,8 @@ static void test_v41_per_head_min_cosine_guard() {
     const int32_t num_pages = 80;
     const int32_t T_pre = num_pages * pt;
 
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 1;
     cfg.num_q_heads = n_qh;
     cfg.num_kv_heads = n_kv;
@@ -1205,7 +1205,7 @@ static void test_v41_per_head_min_cosine_guard() {
     cfg.max_seq_len = 4096;
     cfg.head_group_size = n_kv;
     cfg.ram_fraction = 1.0f;
-    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.kv_quant_mode = MNEMO_KV_QUANT_FP16;
     cfg.max_budget_pages = 16;
     cfg.step_reuse_interval = 6;
     cfg.reuse_cosine_thresh = 0.85f;
@@ -1213,7 +1213,7 @@ static void test_v41_per_head_min_cosine_guard() {
     cfg.enable_hierarchical_quest = 0;
     cfg.num_threads = 1;
 
-    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    mnemo_kv_handle_t* h = mnemo_kv_create(&cfg);
     CHECK(h != nullptr, "Test 21 create failed");
 
     std::mt19937 rng(4101);
@@ -1241,7 +1241,7 @@ static void test_v41_per_head_min_cosine_guard() {
     std::vector<float> Qpre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
     std::vector<float> Opre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
     const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
-    CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 21 prefill failed");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 21 prefill failed");
 
     // Step 1: all 32 heads point at Needle A (dim 0..15)
     std::vector<float> Q1(static_cast<size_t>(n_qh) * d, 0.0f);
@@ -1249,7 +1249,7 @@ static void test_v41_per_head_min_cosine_guard() {
         for (int32_t i = 0; i < 16; ++i) Q1[static_cast<size_t>(qh) * d + i] = 3.5f;
     }
     std::vector<float> K1(static_cast<size_t>(n_kv) * d, 0.0f), V1(static_cast<size_t>(n_kv) * d, 0.0f), O1(static_cast<size_t>(n_qh) * d, 0.0f);
-    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, Q1.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 21 step1 failed");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, T_pre, 1, Q1.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 21 step1 failed");
     CHECK(O1[0] > 6.5f, "Test 21 step1 missed Needle A");
 
     // Step 2: 31 heads stay IDENTICAL (cos = 1.0), ONLY head 31 pivots orthogonally to Needle B (dim 16..31, cos = 0.0)!
@@ -1263,9 +1263,9 @@ static void test_v41_per_head_min_cosine_guard() {
     CHECK(mean_c > 0.95f && min_c < 0.05f, "Test 21 cosine stats wrong");
 
     std::vector<float> O2(static_cast<size_t>(n_qh) * d, 0.0f);
-    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre + 1, 1, Q2.data(), K1.data(), V1.data(), O2.data(), kq_scale, 256) == 0, "Test 21 step2 failed");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, T_pre + 1, 1, Q2.data(), K1.data(), V1.data(), O2.data(), kq_scale, 256) == 0, "Test 21 step2 failed");
     float head31_v1 = O2[static_cast<size_t>(31) * d + 1];
-    mneme_kv_destroy(h);
+    mnemo_kv_destroy(h);
     std::cout << "[PASS] Test 21 (v4.1 Per-Head Min Cosine Guard, 1/32 head pivot): mean_cos=" << mean_c
               << " min_cos=" << min_c << " head31_val=" << head31_v1 << " (target -9.0)\n";
     CHECK(head31_v1 < -8.0f, "Single-head pivot failed to refresh Quest and recover Needle B!");
@@ -1279,8 +1279,8 @@ static void test_v41_retrieval_head_protection_under_adaptive() {
     const int32_t num_pages = 120;
     const int32_t T_pre = num_pages * pt;
 
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 1;
     cfg.num_q_heads = n_qh;
     cfg.num_kv_heads = n_kv;
@@ -1289,14 +1289,14 @@ static void test_v41_retrieval_head_protection_under_adaptive() {
     cfg.max_seq_len = 4096;
     cfg.head_group_size = n_kv;
     cfg.ram_fraction = 1.0f;
-    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.kv_quant_mode = MNEMO_KV_QUANT_FP16;
     cfg.max_budget_pages = 32;
     cfg.min_budget_pages = 10;
     cfg.adaptive_top_p = 0.75f; // previously starved 1 retrieval head because 31 streaming heads hit > 0.75 on sink+recent!
     cfg.enable_hierarchical_quest = 0;
     cfg.num_threads = 1;
 
-    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    mnemo_kv_handle_t* h = mnemo_kv_create(&cfg);
     CHECK(h != nullptr, "Test 22 create failed");
 
     std::mt19937 rng(4102);
@@ -1329,7 +1329,7 @@ static void test_v41_retrieval_head_protection_under_adaptive() {
     std::vector<float> Qpre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
     std::vector<float> Opre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
     const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
-    CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 22 prefill failed");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 22 prefill failed");
 
     // 31 streaming heads point at sink (dim 0..15), ONLY head 17 points at distant needle (dim 32..47)!
     std::vector<float> Qdec(static_cast<size_t>(n_qh) * d, 0.0f);
@@ -1341,12 +1341,12 @@ static void test_v41_retrieval_head_protection_under_adaptive() {
         }
     }
     std::vector<float> K1(static_cast<size_t>(n_kv) * d, 0.0f), V1(static_cast<size_t>(n_kv) * d, 0.0f), O1(static_cast<size_t>(n_qh) * d, 0.0f);
-    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, Qdec.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 22 decode failed");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, T_pre, 1, Qdec.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 22 decode failed");
 
     float h17_val = O1[static_cast<size_t>(17) * d + 5];
-    mneme_kv_stats_t st{};
-    mneme_kv_get_stats(h, &st);
-    mneme_kv_destroy(h);
+    mnemo_kv_stats_t st{};
+    mnemo_kv_get_stats(h, &st);
+    mnemo_kv_destroy(h);
     std::cout << "[PASS] Test 22 (v4.1 Per-Head Anchor Protection, 1 retrieval vs 31 streaming heads): h17_val="
               << h17_val << " (target +11.5) avg_pages=" << st.avg_selected_pages
               << " uncov_worst=" << st.last_uncovered_mass_worst << "\n";
@@ -1361,9 +1361,9 @@ static void test_v41_coverage_auto_expansion_and_warning() {
     const int32_t num_pages = 160;
     const int32_t T_pre = num_pages * pt;
 
-    auto make_kv_and_run = [&](int32_t expand_max, mneme_kv_stats_t& out_st, float& out_v0) {
-        mneme_kv_config_t cfg;
-        mneme_kv_default_config(&cfg);
+    auto make_kv_and_run = [&](int32_t expand_max, mnemo_kv_stats_t& out_st, float& out_v0) {
+        mnemo_kv_config_t cfg;
+        mnemo_kv_default_config(&cfg);
         cfg.num_layers = 1;
         cfg.num_q_heads = n_qh;
         cfg.num_kv_heads = n_kv;
@@ -1372,7 +1372,7 @@ static void test_v41_coverage_auto_expansion_and_warning() {
         cfg.max_seq_len = 8192;
         cfg.head_group_size = n_kv;
         cfg.ram_fraction = 1.0f;
-        cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+        cfg.kv_quant_mode = MNEMO_KV_QUANT_FP16;
         cfg.max_budget_pages = 16;          // tight base budget (only 10 mid pages after 6 sink+recent)
         cfg.coverage_target = 0.92f;        // require >= 92% per-head Quest coverage!
         cfg.expand_max_pages = expand_max;  // 0 = capped (warning), 64 = auto-expand!
@@ -1380,7 +1380,7 @@ static void test_v41_coverage_auto_expansion_and_warning() {
         cfg.enable_successor_cofetch = 0;
         cfg.num_threads = 1;
 
-        mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+        mnemo_kv_handle_t* h = mnemo_kv_create(&cfg);
         CHECK(h != nullptr, "Test 23 create failed");
 
         std::mt19937 rng(4103);
@@ -1407,21 +1407,21 @@ static void test_v41_coverage_auto_expansion_and_warning() {
         std::vector<float> Qpre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
         std::vector<float> Opre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
         const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
-        CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 23 prefill");
-        mneme_kv_reset_stats(h);
+        CHECK(mnemo_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 23 prefill");
+        mnemo_kv_reset_stats(h);
 
         std::vector<float> Qdec(static_cast<size_t>(n_qh) * d, 0.0f);
         for (int32_t qh = 0; qh < n_qh; ++qh) {
             for (int32_t i = 0; i < 16; ++i) Qdec[static_cast<size_t>(qh) * d + i] = 2.8f;
         }
         std::vector<float> K1(static_cast<size_t>(n_kv) * d, 0.0f), V1(static_cast<size_t>(n_kv) * d, 0.0f), O1(static_cast<size_t>(n_qh) * d, 0.0f);
-        CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, Qdec.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 23 decode");
-        mneme_kv_get_stats(h, &out_st);
+        CHECK(mnemo_kv_step_batch_fp32(h, 0, T_pre, 1, Qdec.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 23 decode");
+        mnemo_kv_get_stats(h, &out_st);
         out_v0 = O1[0];
-        mneme_kv_destroy(h);
+        mnemo_kv_destroy(h);
     };
 
-    mneme_kv_stats_t st_cap{}, st_exp{};
+    mnemo_kv_stats_t st_cap{}, st_exp{};
     float v_cap = 0.0f, v_exp = 0.0f;
     make_kv_and_run(0,  st_cap, v_cap);
     make_kv_and_run(64, st_exp, v_exp);
@@ -1530,11 +1530,11 @@ static void test_v41_budget_gt_ram_slots_preserves_recent() {
     const int32_t n_qh = 8, n_kv = 2, d = 64, pt = 32;
     const int32_t num_pages = 80; // 2560 tokens
     const int32_t T_pre = num_pages * pt;
-    const std::string slab_path = "test_mneme_kv_v41_bgt_ram.bin";
+    const std::string slab_path = "test_mnemo_kv_v41_bgt_ram.bin";
     std::remove(slab_path.c_str());
 
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 1;
     cfg.num_q_heads = n_qh;
     cfg.num_kv_heads = n_kv;
@@ -1545,11 +1545,11 @@ static void test_v41_budget_gt_ram_slots_preserves_recent() {
     cfg.ram_fraction = 0.20f;      // ram_slots = ~19 pages
     cfg.attn_budget_frac = 0.40f;  // budget_pages = ~32 > ram_slots! Previously truncated recent_pages!
     cfg.max_budget_pages = 40;
-    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
+    cfg.kv_quant_mode = MNEMO_KV_QUANT_FP16;
     cfg.nvme_slab_path = slab_path.c_str();
     cfg.num_threads = 1;
 
-    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    mnemo_kv_handle_t* h = mnemo_kv_create(&cfg);
     CHECK(h != nullptr, "Test 25 create failed");
 
     std::mt19937 rng(4105);
@@ -1574,17 +1574,17 @@ static void test_v41_budget_gt_ram_slots_preserves_recent() {
     std::vector<float> Qpre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
     std::vector<float> Opre(static_cast<size_t>(T_pre) * n_qh * d, 0.0f);
     const float kq_scale = 1.0f / std::sqrt(static_cast<float>(d));
-    CHECK(mneme_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 25 prefill");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, 0, T_pre, Qpre.data(), K.data(), V.data(), Opre.data(), kq_scale, 256) == 0, "Test 25 prefill");
 
     std::vector<float> Qdec(static_cast<size_t>(n_qh) * d, 0.0f);
     for (int32_t qh = 0; qh < n_qh; ++qh) {
         for (int32_t i = 0; i < 16; ++i) Qdec[static_cast<size_t>(qh) * d + i] = 4.5f;
     }
     std::vector<float> K1(static_cast<size_t>(n_kv) * d, 0.0f), V1(static_cast<size_t>(n_kv) * d, 0.0f), O1(static_cast<size_t>(n_qh) * d, 0.0f);
-    CHECK(mneme_kv_step_batch_fp32(h, 0, T_pre, 1, Qdec.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 25 decode");
+    CHECK(mnemo_kv_step_batch_fp32(h, 0, T_pre, 1, Qdec.data(), K1.data(), V1.data(), O1.data(), kq_scale, 256) == 0, "Test 25 decode");
 
     float v3 = O1[3];
-    mneme_kv_destroy(h);
+    mnemo_kv_destroy(h);
     std::remove(slab_path.c_str());
     std::cout << "[PASS] Test 25 (v4.1 Budget > RAM-Slots Safety, Hybrid NVMe): recent_page_v3=" << v3 << " (target +13.0)\n";
     CHECK(v3 > 12.0f, "Recent page was truncated when budget_pages > ram_slots!");
@@ -1615,21 +1615,21 @@ static void test_v42_hadamard_rotation() {
     for (float& v : Q) v = nd(rng) * 0.5f;
     for (float& v : K) v = nd(rng) * 0.5f;
     for (float& v : V) v = nd(rng) * 0.5f;
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv; cfg.head_dim = d; cfg.page_tokens = 16;
     cfg.max_seq_len = 128; cfg.head_group_size = 2; cfg.ram_fraction = 1.0f; cfg.num_threads = 1;
-    cfg.kv_quant_mode = MNEME_KV_QUANT_FP16;
-    mneme_kv_config_t cfg_h = cfg; cfg_h.enable_hadamard = 1;
-    mneme_kv_handle_t* a = mneme_kv_create(&cfg);
-    mneme_kv_handle_t* b = mneme_kv_create(&cfg_h);
+    cfg.kv_quant_mode = MNEMO_KV_QUANT_FP16;
+    mnemo_kv_config_t cfg_h = cfg; cfg_h.enable_hadamard = 1;
+    mnemo_kv_handle_t* a = mnemo_kv_create(&cfg);
+    mnemo_kv_handle_t* b = mnemo_kv_create(&cfg_h);
     CHECK(a && b, "hadamard handles");
     std::vector<float> oa(T * n_qh * d), ob(T * n_qh * d);
-    CHECK(mneme_kv_step_batch_fp32(a, 0, 0, T, Q.data(), K.data(), V.data(), oa.data(), kq_scale, 512) == 0, "plain step");
-    CHECK(mneme_kv_step_batch_fp32(b, 0, 0, T, Q.data(), K.data(), V.data(), ob.data(), kq_scale, 512) == 0, "hadamard step");
+    CHECK(mnemo_kv_step_batch_fp32(a, 0, 0, T, Q.data(), K.data(), V.data(), oa.data(), kq_scale, 512) == 0, "plain step");
+    CHECK(mnemo_kv_step_batch_fp32(b, 0, 0, T, Q.data(), K.data(), V.data(), ob.data(), kq_scale, 512) == 0, "hadamard step");
     double max_diff = 0.0;
     for (size_t i = 0; i < oa.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(oa[i] - ob[i]));
-    mneme_kv_destroy(a); mneme_kv_destroy(b);
+    mnemo_kv_destroy(a); mnemo_kv_destroy(b);
     std::cout << "[PASS] Test 26 (v4.2 Walsh-Hadamard: self-inverse, norm-preserving, attention-invariant): max_diff=" << max_diff << "\n";
     CHECK(max_diff < 5e-3, "Hadamard-rotated attention diverged beyond FP16 rounding");
 }
@@ -1650,49 +1650,49 @@ static void test_v42_state_save_load_roundtrip() {
 
     struct Mode { int32_t quant; int32_t had; float ram; const char* name; };
     const Mode modes[] = {
-        {MNEME_KV_QUANT_FP16, 0, 1.00f, "FP16 RAM"},
-        {MNEME_KV_QUANT_Q8_0, 0, 0.25f, "Q8_0 RAM+NVMe"},
-        {MNEME_KV_QUANT_K8V4, 1, 0.25f, "K8V4+Hadamard RAM+NVMe"},
+        {MNEMO_KV_QUANT_FP16, 0, 1.00f, "FP16 RAM"},
+        {MNEMO_KV_QUANT_Q8_0, 0, 0.25f, "Q8_0 RAM+NVMe"},
+        {MNEMO_KV_QUANT_K8V4, 1, 0.25f, "K8V4+Hadamard RAM+NVMe"},
     };
     for (const Mode& m : modes) {
-        std::string slab_a = "test_mneme_kv_state_a.bin", slab_b = "test_mneme_kv_state_b.bin";
-        mneme_kv_config_t cfg;
-        mneme_kv_default_config(&cfg);
+        std::string slab_a = "test_mnemo_kv_state_a.bin", slab_b = "test_mnemo_kv_state_b.bin";
+        mnemo_kv_config_t cfg;
+        mnemo_kv_default_config(&cfg);
         cfg.num_layers = L; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv; cfg.head_dim = d; cfg.page_tokens = 16;
         cfg.max_seq_len = 256; cfg.head_group_size = 2; cfg.ram_fraction = m.ram; cfg.sink_pages = 1; cfg.recent_pages = 1;
         cfg.num_threads = 2; cfg.kv_quant_mode = m.quant; cfg.enable_hadamard = m.had;
-        mneme_kv_config_t cfg_a = cfg, cfg_b = cfg;
+        mnemo_kv_config_t cfg_a = cfg, cfg_b = cfg;
         cfg_a.nvme_slab_path = m.ram < 1.0f ? slab_a.c_str() : nullptr;
         cfg_b.nvme_slab_path = m.ram < 1.0f ? slab_b.c_str() : nullptr;
         {
-            mneme_kv_handle_t* a = mneme_kv_create(&cfg_a);
-            mneme_kv_handle_t* b = mneme_kv_create(&cfg_b);
+            mnemo_kv_handle_t* a = mnemo_kv_create(&cfg_a);
+            mnemo_kv_handle_t* b = mnemo_kv_create(&cfg_b);
             CHECK(a && b, "state handles");
             std::vector<float> scratch(T_pre * n_qh * d);
             for (int32_t l = 0; l < L; ++l) {
-                CHECK(mneme_kv_step_batch_fp32(a, l, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), scratch.data(), kq_scale, 512) == 0, "prefill");
+                CHECK(mnemo_kv_step_batch_fp32(a, l, 0, T_pre, Qp.data(), Kp.data(), Vp.data(), scratch.data(), kq_scale, 512) == 0, "prefill");
             }
             void* buf = nullptr; size_t size = 0;
-            CHECK(mneme_kv_save_state(a, &buf, &size) == 0 && buf && size > 0, "save_state");
-            CHECK(mneme_kv_load_state(b, buf, size) == 0, "load_state");
-            for (int32_t l = 0; l < L; ++l) CHECK(mneme_kv_seq_len(b, l) == T_pre, "restored seq_len");
+            CHECK(mnemo_kv_save_state(a, &buf, &size) == 0 && buf && size > 0, "save_state");
+            CHECK(mnemo_kv_load_state(b, buf, size) == 0, "load_state");
+            for (int32_t l = 0; l < L; ++l) CHECK(mnemo_kv_seq_len(b, l) == T_pre, "restored seq_len");
 
             double max_diff = 0.0;
             std::vector<float> oa(T_cont * n_qh * d), ob(T_cont * n_qh * d);
             for (int32_t l = 0; l < L; ++l) {
-                CHECK(mneme_kv_step_batch_fp32(a, l, T_pre, T_cont, Qc.data(), Kc.data(), Vc.data(), oa.data(), kq_scale, 512) == 0, "cont a");
-                CHECK(mneme_kv_step_batch_fp32(b, l, T_pre, T_cont, Qc.data(), Kc.data(), Vc.data(), ob.data(), kq_scale, 512) == 0, "cont b");
+                CHECK(mnemo_kv_step_batch_fp32(a, l, T_pre, T_cont, Qc.data(), Kc.data(), Vc.data(), oa.data(), kq_scale, 512) == 0, "cont a");
+                CHECK(mnemo_kv_step_batch_fp32(b, l, T_pre, T_cont, Qc.data(), Kc.data(), Vc.data(), ob.data(), kq_scale, 512) == 0, "cont b");
                 for (size_t i = 0; i < oa.size(); ++i) max_diff = std::max<double>(max_diff, std::fabs(oa[i] - ob[i]));
             }
             // a snapshot from an incompatible configuration must be rejected, never half-loaded
-            mneme_kv_config_t cfg_bad = cfg; cfg_bad.head_dim = 32; cfg_bad.nvme_slab_path = nullptr; cfg_bad.ram_fraction = 1.0f;
-            mneme_kv_handle_t* bad = mneme_kv_create(&cfg_bad);
+            mnemo_kv_config_t cfg_bad = cfg; cfg_bad.head_dim = 32; cfg_bad.nvme_slab_path = nullptr; cfg_bad.ram_fraction = 1.0f;
+            mnemo_kv_handle_t* bad = mnemo_kv_create(&cfg_bad);
             CHECK(bad, "bad handle");
-            CHECK(mneme_kv_load_state(bad, buf, size) != 0, "incompatible snapshot accepted");
-            CHECK(mneme_kv_load_state(b, buf, size / 2) != 0, "truncated snapshot accepted");
-            mneme_kv_destroy(bad);
-            mneme_kv_free_buffer(buf);
-            mneme_kv_destroy(a); mneme_kv_destroy(b);
+            CHECK(mnemo_kv_load_state(bad, buf, size) != 0, "incompatible snapshot accepted");
+            CHECK(mnemo_kv_load_state(b, buf, size / 2) != 0, "truncated snapshot accepted");
+            mnemo_kv_destroy(bad);
+            mnemo_kv_free_buffer(buf);
+            mnemo_kv_destroy(a); mnemo_kv_destroy(b);
             std::cout << "[PASS] Test 27 (v4.2 state save/load round trip, " << m.name << ", " << size << " bytes): max_diff=" << max_diff << "\n";
             CHECK(max_diff == 0.0, "restored engine is not bit-exact");
         }
@@ -1716,12 +1716,12 @@ static void test_v43_prefill_tiles_exact_parity() {
     for (float& x : K) x = nd(rng);
     for (float& x : V) x = nd(rng);
 
-    mneme_kv_config_t cfg;
-    mneme_kv_default_config(&cfg);
+    mnemo_kv_config_t cfg;
+    mnemo_kv_default_config(&cfg);
     cfg.num_layers = 1; cfg.num_q_heads = n_qh; cfg.num_kv_heads = n_kv; cfg.head_dim = d;
     cfg.page_tokens = 32; cfg.max_seq_len = 1024; cfg.head_group_size = n_kv;
-    cfg.ram_fraction = 1.0f; cfg.num_threads = nth; cfg.kv_quant_mode = MNEME_KV_QUANT_FP16; cfg.nvme_slab_path = "";
-    mneme_kv_handle_t* h = mneme_kv_create(&cfg);
+    cfg.ram_fraction = 1.0f; cfg.num_threads = nth; cfg.kv_quant_mode = MNEMO_KV_QUANT_FP16; cfg.nvme_slab_path = "";
+    mnemo_kv_handle_t* h = mnemo_kv_create(&cfg);
     CHECK(h != nullptr, "prefill-tiles engine create failed");
 
     std::vector<float> out(static_cast<size_t>(T) * n_qh * d, 0.0f);
@@ -1732,7 +1732,7 @@ static void test_v43_prefill_tiles_exact_parity() {
         std::vector<int> rc(nth, 0);
         for (int32_t ith = 0; ith < nth; ++ith) {
             th.emplace_back([&, ith, pos, c]() {
-                rc[ith] = mneme_kv_step_batch_mt_fp32(h, 0, pos, c,
+                rc[ith] = mnemo_kv_step_batch_mt_fp32(h, 0, pos, c,
                     Q.data() + static_cast<size_t>(pos) * n_qh * d, K.data() + static_cast<size_t>(pos) * n_kv * d,
                     V.data() + static_cast<size_t>(pos) * n_kv * d, out.data() + static_cast<size_t>(pos) * n_qh * d,
                     kq_scale, 2048, ith, nth);
@@ -1770,7 +1770,7 @@ static void test_v43_prefill_tiles_exact_parity() {
             }
         }
     }
-    mneme_kv_destroy(h);
+    mnemo_kv_destroy(h);
     std::cout << "[PASS] Test 28 (v4.3 prompt tiles, MT nth=4, 32Q/2KV d=128, ubatches 256/200/77/67): max_fp64_err=" << max_err << "\n";
     CHECK(max_err < 1e-5, "prompt-tile attention error too high");
 }
@@ -1803,6 +1803,6 @@ int main() {
     test_v42_hadamard_rotation();
     test_v42_state_save_load_roundtrip();
     test_v43_prefill_tiles_exact_parity();
-    std::cout << "\nALL 28 MNEME-KV v4.3 TESTS PASSED 100%!\n";
+    std::cout << "\nALL 28 MNEMO-KV v4.3 TESTS PASSED 100%!\n";
     return 0;
 }

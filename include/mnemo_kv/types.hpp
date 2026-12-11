@@ -4,9 +4,9 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include "mneme_kv/mneme_kv.h"
+#include "mnemo_kv/mnemo_kv.h"
 
-namespace mneme_kv {
+namespace mnemo_kv {
 
 // Exact group-32 Q4_0 & Q8_0 packed weight blocks (verified 107 us / 88 us on 8-core Ryzen AVX2!)
 struct BlockQ4_0 {
@@ -53,7 +53,7 @@ struct EngineConfig {
     int32_t recent_pages = 4;
 
     float   ram_fraction = 0.20f;      // 20% RAM / 80% NVMe Pareto knee; 1.0 = Pure-RAM Sparse KV
-    int32_t eviction_mode = MNEME_KV_EVICT_AUTO;
+    int32_t eviction_mode = MNEMO_KV_EVICT_AUTO;
     int32_t num_threads = 0;           // 0 = auto
     float   rope_theta = 1000000.0f;
 
@@ -63,7 +63,7 @@ struct EngineConfig {
     float   quest_alpha = 0.25f;             // BasinKV radius weight (1.0f = unweighted Quest)
     bool    enable_successor_cofetch = true; // 1-hop (b+1) boundary co-fetch within budget
     bool    enable_cross_step_prefetch = true;
-    int32_t kv_quant_mode = MNEME_KV_QUANT_FP16;
+    int32_t kv_quant_mode = MNEMO_KV_QUANT_FP16;
     float   adaptive_top_p = 0.0f;           // 0.0 = disabled (fixed budget); e.g. 0.95 = DuoAttention-style score-adaptive pruning
     float   min_budget_frac = 0.04f;         // floor fraction when adaptive_top_p > 0
     int32_t step_reuse_interval = 1;         // v3.0: 1 = every step; 2..16 = temporal Quest page reuse during decode
@@ -87,9 +87,9 @@ struct EngineConfig {
     int32_t gqa_group_size() const { return num_q_heads / num_kv_heads; }
     int32_t num_head_groups() const { return num_kv_heads / head_group_size; }
     int32_t max_pages() const { return (max_seq_len + page_tokens - 1) / page_tokens; }
-    bool    is_q8_kv() const { return kv_quant_mode == MNEME_KV_QUANT_Q8_0; }
-    bool    is_k8v4_kv() const { return kv_quant_mode == MNEME_KV_QUANT_K8V4; }
-    bool    uses_q8_k() const { return kv_quant_mode == MNEME_KV_QUANT_Q8_0 || kv_quant_mode == MNEME_KV_QUANT_K8V4; }
+    bool    is_q8_kv() const { return kv_quant_mode == MNEMO_KV_QUANT_Q8_0; }
+    bool    is_k8v4_kv() const { return kv_quant_mode == MNEMO_KV_QUANT_K8V4; }
+    bool    uses_q8_k() const { return kv_quant_mode == MNEMO_KV_QUANT_Q8_0 || kv_quant_mode == MNEMO_KV_QUANT_K8V4; }
 
     // Byte size of ONE token's K vector for a single KV head
     size_t k_vec_bytes() const {
@@ -133,7 +133,7 @@ struct EngineConfig {
         return ram_fraction < 0.999f && !nvme_slab_path.empty();
     }
 
-    static EngineConfig from_c(const mneme_kv_config_t& c) {
+    static EngineConfig from_c(const mnemo_kv_config_t& c) {
         EngineConfig e;
         e.num_layers = c.num_layers;
         e.num_q_heads = c.num_q_heads;
@@ -154,10 +154,10 @@ struct EngineConfig {
         e.quest_alpha = (c.quest_alpha > 0.0f && c.quest_alpha <= 1.0f) ? c.quest_alpha : 0.25f;
         e.enable_successor_cofetch = (c.enable_successor_cofetch != 0);
         e.enable_cross_step_prefetch = (c.enable_cross_step_prefetch != 0);
-        if (c.kv_quant_mode == MNEME_KV_QUANT_Q8_0 || c.kv_quant_mode == MNEME_KV_QUANT_K8V4) {
+        if (c.kv_quant_mode == MNEMO_KV_QUANT_Q8_0 || c.kv_quant_mode == MNEMO_KV_QUANT_K8V4) {
             e.kv_quant_mode = c.kv_quant_mode;
         } else {
-            e.kv_quant_mode = MNEME_KV_QUANT_FP16;
+            e.kv_quant_mode = MNEMO_KV_QUANT_FP16;
         }
         e.adaptive_top_p = (c.adaptive_top_p > 0.50f && c.adaptive_top_p < 0.9995f) ? c.adaptive_top_p : 0.0f;
         e.min_budget_frac = (c.min_budget_frac > 0.005f && c.min_budget_frac <= 1.0f) ? c.min_budget_frac : 0.04f;
@@ -189,4 +189,4 @@ struct PageKey {
     int32_t page;
 };
 
-} // namespace mneme_kv
+} // namespace mnemo_kv

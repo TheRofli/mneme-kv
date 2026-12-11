@@ -4,13 +4,13 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
-#include "mneme_kv/avx2_kernels.hpp"
-#include "mneme_kv/nvme_async_store.hpp"
-#include "mneme_kv/page_cache.hpp"
-#include "mneme_kv/quest_index.hpp"
-#include "mneme_kv/types.hpp"
+#include "mnemo_kv/avx2_kernels.hpp"
+#include "mnemo_kv/nvme_async_store.hpp"
+#include "mnemo_kv/page_cache.hpp"
+#include "mnemo_kv/quest_index.hpp"
+#include "mnemo_kv/types.hpp"
 
-namespace mneme_kv {
+namespace mnemo_kv {
 
 // Cache-line isolated cooperative barrier with progressive OS yield (zero busy-spin during NVMe waits!)
 #ifdef _MSC_VER
@@ -27,10 +27,10 @@ struct TeamBarrier {
 #pragma warning(pop)
 #endif
 
-class MnemeKVEngine {
+class MnemoKVEngine {
 public:
-    explicit MnemeKVEngine(const EngineConfig& cfg);
-    ~MnemeKVEngine();
+    explicit MnemoKVEngine(const EngineConfig& cfg);
+    ~MnemoKVEngine();
 
     bool is_valid() const { return valid_; }
     const EngineConfig& config() const { return cfg_; }
@@ -137,7 +137,7 @@ public:
         bool dense_override = false
     );
 
-    mneme_kv_stats_t get_stats() const { return stats_; }
+    mnemo_kv_stats_t get_stats() const { return stats_; }
     void reset_stats();
     // serialize / restore the full KV state (all layers, sequence 0) for prefix snapshots.
     // Pages come from the RAM pool or the NVMe slab; restore replays the append-time pin/unpin order so the
@@ -278,9 +278,9 @@ private:
     std::vector<std::vector<PageSpan>> mt_group_spans_;
     std::chrono::steady_clock::time_point mt_ta0_;
 
-    mneme_kv_stats_t stats_{};
+    mnemo_kv_stats_t stats_{};
     uint64_t sparse_select_steps_ = 0;
     uint64_t sparse_select_pages_sum_ = 0;
 };
 
-} // namespace mneme_kv
+} // namespace mnemo_kv

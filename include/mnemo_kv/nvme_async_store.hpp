@@ -7,7 +7,7 @@
 #include <thread>
 #include <vector>
 
-namespace mneme_kv {
+namespace mnemo_kv {
 
 // Dedicated I/O worker thread driving Windows FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING
 // (with clean POSIX pread/pwrite fallback on Linux/macOS).
@@ -77,4 +77,4 @@ private:
     std::thread worker_;
 };
 
-} // namespace mneme_kv
+} // namespace mnemo_kv

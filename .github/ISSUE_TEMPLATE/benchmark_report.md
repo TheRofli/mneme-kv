@@ -1,6 +1,6 @@
 ---
 name: Benchmark Report
-about: Share verified CPU + RAM + NVMe benchmark results from bench_mneme_kv or mnemonic
+about: Share verified CPU + RAM + NVMe benchmark results from bench_mnemo_kv or mnemonic
 title: "[Bench]: <CPU> + <NVMe> — <Context / Model>"
 labels: benchmark
 assignees: ""
@@ -14,7 +14,7 @@ assignees: ""
 
 ## Test Configuration
 - **Commit SHA / Release:**
-- **Suite Run:** `bench_mneme_kv` / `ctest` / `TheRofli/mnemonic` live `llama.cpp` run
+- **Suite Run:** `bench_mnemo_kv` / `ctest` / `TheRofli/mnemonic` live `llama.cpp` run
 - **Context Length & Split:** (e.g., `64K` Pure-RAM, `128K` `20% RAM / 80% NVMe`, or `256K` live model)
 - **Threads (`num_threads`):**
 
@@ -23,7 +23,7 @@ assignees: ""
 - [ ] Results are raw, unedited console outputs (no estimated or extrapolated figures).
 
 ## Raw Output
-Paste the complete `bench_mneme_kv` or live run telemetry below:
+Paste the complete `bench_mnemo_kv` or live run telemetry below:
 
 ```text
 

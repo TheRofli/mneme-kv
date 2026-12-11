@@ -6,10 +6,10 @@
 #include <limits>
 #include <numeric>
 #include <vector>
-#include "mneme_kv/avx2_kernels.hpp"
-#include "mneme_kv/types.hpp"
+#include "mnemo_kv/avx2_kernels.hpp"
+#include "mnemo_kv/types.hpp"
 
-namespace mneme_kv {
+namespace mnemo_kv {
 
 // RAM-resident Quest (ICML'24) min/max key bounding-box index upgraded in v4.0 with:
 //   1. Pre-quantized Q8_0 k_mid + non-negative k_rad per closed page (1.88x less L2/DDR traffic)
@@ -1239,4 +1239,4 @@ private:
     mutable std::vector<std::pair<float, int32_t>> mt_mid_rank_;
 };
 
-} // namespace mneme_kv
+} // namespace mnemo_kv

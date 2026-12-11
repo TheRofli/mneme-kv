@@ -1,9 +1,9 @@
-// bench_mneme_kv.cpp — Realistic End-to-End Benchmark of mneme-kv v2.0
+// bench_mnemo_kv.cpp — Realistic End-to-End Benchmark of mnemo-kv v2.0
 // Measures:
 //   1. Pure-RAM Sparse KV (FP16 & Q8_0 + Sparse-V skip) vs Dense FP16 (8K, 32K, 64K ctx, seeded Gaussian + needle KV!)
 //   2. Quest alpha=1.0 vs alpha=0.25 + (b+1) boundary co-fetch needle recall on D=256 partial-RoPE synthetic probes
 //   3. Hybrid 20% RAM + 80% NVMe (OVERLAPPED|NO_BUFFERING): Sync Quest vs Cross-Step Async vs SpecQ_Q4_Mid
-#include "mneme_kv/kv_engine.hpp"
+#include "mnemo_kv/kv_engine.hpp"
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -19,7 +19,7 @@
   #include <windows.h>
 #endif
 
-using namespace mneme_kv;
+using namespace mnemo_kv;
 
 static volatile float g_sink = 0.0f;
 static void burn_cpu_ms(double ms) {
@@ -58,7 +58,7 @@ static void bench_pure_ram_sparse_vs_dense() {
             cfg.head_dim = 128; cfg.page_tokens = 32; cfg.max_seq_len = ctx + 64;
             cfg.head_group_size = 4; cfg.attn_budget_frac = 0.125f; cfg.ram_fraction = 1.0f;
             cfg.num_threads = 8; cfg.kv_quant_mode = quant_mode;
-            MnemeKVEngine eng(cfg);
+            MnemoKVEngine eng(cfg);
             for (int32_t t = 0; t < ctx; ++t) {
                 int idx = (t * 7 + (t >> 5)) & (POOL_VECS - 1);
                 eng.append_token_fp16(0, k_pool[idx].data(), v_pool[idx].data());
@@ -78,9 +78,9 @@ static void bench_pure_ram_sparse_vs_dense() {
         };
 
         double d_f16 = 0, s_f16 = 0, d_q8 = 0, s_q8 = 0, d_k8v4 = 0, s_k8v4 = 0;
-        run_mode(MNEME_KV_QUANT_FP16, d_f16, s_f16);
-        run_mode(MNEME_KV_QUANT_Q8_0, d_q8, s_q8);
-        run_mode(MNEME_KV_QUANT_K8V4, d_k8v4, s_k8v4);
+        run_mode(MNEMO_KV_QUANT_FP16, d_f16, s_f16);
+        run_mode(MNEMO_KV_QUANT_Q8_0, d_q8, s_q8);
+        run_mode(MNEMO_KV_QUANT_K8V4, d_k8v4, s_k8v4);
 
         std::cout << std::fixed << std::setprecision(1)
                   << "  ctx=" << std::setw(5) << ctx
@@ -96,18 +96,18 @@ static void bench_hybrid_20_80_nvme(const std::string& slab_path) {
     std::cout << "\n=== 2. HYBRID 20% RAM + 80% NVMe BENCHMARK (16K ctx, 8L, 64 KiB OVERLAPPED, FP16 vs Q8_0) ===\n";
     const int32_t LAYERS = 8, CTX = 16384;
 
-    for (int32_t qm : {MNEME_KV_QUANT_FP16, MNEME_KV_QUANT_Q8_0, MNEME_KV_QUANT_K8V4}) {
+    for (int32_t qm : {MNEMO_KV_QUANT_FP16, MNEMO_KV_QUANT_Q8_0, MNEMO_KV_QUANT_K8V4}) {
         EngineConfig cfg;
         cfg.num_layers = LAYERS; cfg.num_q_heads = 28; cfg.num_kv_heads = 4;
         cfg.head_dim = 128; cfg.page_tokens = 32; cfg.max_seq_len = CTX + 128;
         cfg.head_group_size = 4; cfg.attn_budget_frac = 0.125f;
-        cfg.ram_fraction = 0.20f; cfg.eviction_mode = MNEME_KV_EVICT_AUTO;
+        cfg.ram_fraction = 0.20f; cfg.eviction_mode = MNEMO_KV_EVICT_AUTO;
         cfg.num_threads = 8; cfg.nvme_slab_path = slab_path;
         cfg.quest_alpha = 0.25f; cfg.enable_successor_cofetch = true;
         cfg.enable_cross_step_prefetch = true; cfg.kv_quant_mode = qm;
 
         {
-            MnemeKVEngine eng(cfg);
+            MnemoKVEngine eng(cfg);
             if (!eng.is_valid()) { std::cerr << "Failed to init hybrid NVMe engine!\n"; return; }
 
             std::mt19937 rng(42);
@@ -145,7 +145,7 @@ static void bench_hybrid_20_80_nvme(const std::string& slab_path) {
             auto st_a = eng.get_stats();
 
             std::cout << std::fixed << std::setprecision(2)
-                      << "  [" << (qm == MNEME_KV_QUANT_K8V4 ? "K8V4" : (qm == MNEME_KV_QUANT_Q8_0 ? "Q8_0" : "FP16")) << "] chunk=" << (cfg.chunk_disk_bytes() / 1024)
+                      << "  [" << (qm == MNEMO_KV_QUANT_K8V4 ? "K8V4" : (qm == MNEMO_KV_QUANT_Q8_0 ? "Q8_0" : "FP16")) << "] chunk=" << (cfg.chunk_disk_bytes() / 1024)
                       << "KiB | written=" << (st_w.ssd_bytes_written / (1024 * 1024)) << "MiB"
                       << " | CrossStep Async: " << async_ms << " ms/tok (8L, 24ms FFN)"
                       << " | RAM hit=" << (100.0 * st_a.ram_hits / std::max<uint64_t>(1, st_a.total_page_requests))
@@ -162,7 +162,7 @@ static void bench_hybrid_20_80_nvme(const std::string& slab_path) {
 }
 
 static void bench_v40_ultralong_scaling(const std::string& slab_path) {
-    std::cout << "\n=== 3. mneme-kv v4.0 ULTRA-LONG SCALING (16K -> 256K): v3.0 vs v4.0 (2-Level Hier Quest + Constant B=64 + FreeKV Reuse=6 + HiSparse Cap=256) ===\n";
+    std::cout << "\n=== 3. mnemo-kv v4.0 ULTRA-LONG SCALING (16K -> 256K): v3.0 vs v4.0 (2-Level Hier Quest + Constant B=64 + FreeKV Reuse=6 + HiSparse Cap=256) ===\n";
     struct ModelGeom {
         const char* name;
         int32_t layers, nq, nkv, hgs, d, threads;
@@ -203,9 +203,9 @@ static void bench_v40_ultralong_scaling(const std::string& slab_path) {
                 cfg.head_dim = m.d; cfg.page_tokens = 32; cfg.max_seq_len = ctx + 128;
                 cfg.head_group_size = m.hgs; cfg.attn_budget_frac = 0.125f;
                 cfg.ram_fraction = nvme_20 ? 0.20f : 1.0f;
-                cfg.eviction_mode = MNEME_KV_EVICT_AUTO;
+                cfg.eviction_mode = MNEMO_KV_EVICT_AUTO;
                 cfg.num_threads = m.threads;
-                cfg.kv_quant_mode = MNEME_KV_QUANT_K8V4;
+                cfg.kv_quant_mode = MNEMO_KV_QUANT_K8V4;
                 cfg.quest_alpha = 0.25f;
                 cfg.enable_successor_cofetch = true;
                 cfg.enable_cross_step_prefetch = true;
@@ -230,7 +230,7 @@ static void bench_v40_ultralong_scaling(const std::string& slab_path) {
 
                 double ms_tok = 0.0, io_tok = 0.0;
                 {
-                    MnemeKVEngine eng(cfg);
+                    MnemoKVEngine eng(cfg);
                     if (!eng.is_valid()) return {-1.0, -1.0};
                     for (int32_t t = 0; t < ctx; ++t) {
                         int idx = (t * 7 + (t >> 5)) & (POOL - 1);
@@ -276,7 +276,7 @@ static void bench_v40_ultralong_scaling(const std::string& slab_path) {
 }
 
 int main(int argc, char** argv) {
-    std::string slab = (argc > 1 && argv[1] && argv[1][0] != '\0') ? std::string(argv[1]) : "_mneme_kv_bench_slab.bin";
+    std::string slab = (argc > 1 && argv[1] && argv[1][0] != '\0') ? std::string(argv[1]) : "_mnemo_kv_bench_slab.bin";
     if (argc > 2 && std::string(argv[2]) == "--v40-only") {
         bench_v40_ultralong_scaling(slab);
         return 0;

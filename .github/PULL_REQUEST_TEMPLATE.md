@@ -12,4 +12,4 @@ Describe what this PR changes and why.
 - [ ] Documentation remains in English with valid local links.
 
 ## License
-- [ ] I agree to license my contribution under the [MIT License](https://github.com/TheRofli/mneme-kv/blob/main/LICENSE).
+- [ ] I agree to license my contribution under the [MIT License](https://github.com/TheRofli/mnemo-kv/blob/main/LICENSE).

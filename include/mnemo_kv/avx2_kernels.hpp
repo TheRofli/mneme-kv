@@ -7,9 +7,9 @@
 #include <mutex>
 #include <thread>
 #include <vector>
-#include "mneme_kv/types.hpp"
+#include "mnemo_kv/types.hpp"
 
-namespace mneme_kv {
+namespace mnemo_kv {
 
 // Low-latency persistent spin-barrier thread pool (avoids OS futex wake latency on ~100 us MatVec)
 class SpinThreadPool {
@@ -63,7 +63,7 @@ void matvec_specq(
     SpinThreadPool& pool,
     const float* x_norm,        // [in_dim]
     const void* w_data,         // BlockQ4_0*, BlockQ8_0*, or float*
-    int32_t wq_type,            // mneme_kv_wq_type_t
+    int32_t wq_type,            // mnemo_kv_wq_type_t
     const float* bias,          // [out_dim] or nullptr
     float* out,                 // [out_dim]
     int32_t out_dim,
@@ -245,7 +245,7 @@ void sparse_gqa_attend_group_avx2(
     float* const*       o_ptrs,    // [n_q] output pointers, each [head_dim]
     const int32_t*      intra_toks,// [n_q] causal intra-batch count for each query (or nullptr if 0)
     int32_t             n_q,       // 1..32
-    int32_t             kv_quant_mode, // MNEME_KV_QUANT_FP16 / Q8_0 / K8V4
+    int32_t             kv_quant_mode, // MNEMO_KV_QUANT_FP16 / Q8_0 / K8V4
     int32_t             local_kv_idx,
     int32_t             head_group_size,
     int32_t             page_tokens,
@@ -267,4 +267,4 @@ void sparse_gqa_attend_group_avx2(
 // Safe in-place when dst == src.
 void walsh_hadamard_rows_fp32(const float* src, float* dst, int32_t n_rows, int32_t d);
 
-} // namespace mneme_kv
+} // namespace mnemo_kv

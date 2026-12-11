@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a crash, numerical discrepancy, NVMe I/O error, or build failure in mneme-kv
+about: Report a crash, numerical discrepancy, NVMe I/O error, or build failure in mnemo-kv
 title: "[Bug]: "
 labels: bug
 assignees: ""
@@ -15,7 +15,7 @@ A clear, concise description of the bug.
 - **RAM:** (e.g., 16 GB DDR4-3200 dual-channel)
 - **NVMe SSD & Filesystem:** (e.g., Samsung 970 EVO Plus 1TB, NTFS)
 - **Compiler & CMake:** (e.g., MSVC 19.4x / Clang 23 / GCC 13, CMake 3.28)
-- **Commit / Integration:** (standalone `mneme-kv` commit SHA, or `TheRofli/mnemonic` version)
+- **Commit / Integration:** (standalone `mnemo-kv` commit SHA, or `TheRofli/mnemonic` version)
 
 ## Configuration
 - `num_layers` / `num_q_heads` / `num_kv_heads` / `head_dim`:

@@ -1,5 +1,5 @@
 """
-Quickstart example for mneme-kv (Pure-RAM Sparse KV & Hybrid 20% RAM / 80% NVMe SSD).
+Quickstart example for mnemo-kv (Pure-RAM Sparse KV & Hybrid 20% RAM / 80% NVMe SSD).
 Build first:
     cmake -S . -B build -A x64
     cmake --build build --config Release --parallel 8
@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
-from mneme_kv import MnemeKVCache, WQ_Q4_0
+from mnemo_kv import MnemoKVCache, WQ_Q4_0
 
 
 def run_demo():
@@ -23,14 +23,14 @@ def run_demo():
     seq_len = 1600  # 50 pages of 32 tokens
 
     # 1. Pure-RAM Sparse KV mode (ram_fraction=1.0 -> zero SSD file, 4x-10.7x faster AVX2 attention!)
-    kv_ram = MnemeKVCache(
+    kv_ram = MnemoKVCache(
         num_layers=num_layers, num_q_heads=n_q, num_kv_heads=n_kv, head_dim=d_head,
         max_seq_len=2048, attn_budget_frac=0.125, ram_fraction=1.0, num_threads=4,
     )
 
     # 2. Hybrid 20% RAM / 80% NVMe SSD mode (Pareto optimum!)
-    slab_path = os.path.join(tempfile.gettempdir(), "mneme_kv_quickstart_slab.bin")
-    kv_nvme = MnemeKVCache(
+    slab_path = os.path.join(tempfile.gettempdir(), "mnemo_kv_quickstart_slab.bin")
+    kv_nvme = MnemoKVCache(
         num_layers=num_layers, num_q_heads=n_q, num_kv_heads=n_kv, head_dim=d_head,
         max_seq_len=2048, attn_budget_frac=0.125, ram_fraction=0.20,
         nvme_slab_path=slab_path, num_threads=4,

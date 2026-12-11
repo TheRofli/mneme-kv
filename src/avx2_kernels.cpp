@@ -1,4 +1,4 @@
-#include "mneme_kv/avx2_kernels.hpp"
+#include "mnemo_kv/avx2_kernels.hpp"
 #include <immintrin.h>
 #ifdef _MSC_VER
   #include <intrin.h>
@@ -14,7 +14,7 @@
   #include <windows.h>
 #endif
 
-namespace mneme_kv {
+namespace mnemo_kv {
 
 // ---------------------------------------------------------------------------
 // SpinThreadPool (hybrid low-latency spin -> zero-CPU sleep barrier)
@@ -1077,7 +1077,7 @@ void matvec_specq(
     int32_t out_dim,
     int32_t in_dim
 ) {
-    if (wq_type == MNEME_KV_WQ_FP32) {
+    if (wq_type == MNEMO_KV_WQ_FP32) {
         const float* W = static_cast<const float*>(w_data);
         pool.parallel_for(out_dim, [&](int32_t r0, int32_t r1) {
             for (int32_t r = r0; r < r1; ++r) {
@@ -1085,7 +1085,7 @@ void matvec_specq(
                 out[r] = bias ? (v + bias[r]) : v;
             }
         });
-    } else if (wq_type == MNEME_KV_WQ_Q4_0) {
+    } else if (wq_type == MNEMO_KV_WQ_Q4_0) {
         const int32_t nb = in_dim / 32;
         std::vector<BlockQ8_0> xq8(nb);
         quantize_row_q8_0(x_norm, xq8.data(), in_dim);
@@ -1096,7 +1096,7 @@ void matvec_specq(
                 out[r] = bias ? (v + bias[r]) : v;
             }
         });
-    } else if (wq_type == MNEME_KV_WQ_Q8_0) {
+    } else if (wq_type == MNEMO_KV_WQ_Q8_0) {
         const int32_t nb = in_dim / 32;
         std::vector<BlockQ8_0> xq8(nb);
         quantize_row_q8_0(x_norm, xq8.data(), in_dim);
@@ -1640,7 +1640,7 @@ void sparse_gqa_attend_group_avx2(
     if (n_q > MAX_GQ || head_dim > 512) {
         for (int32_t q = 0; q < n_q; ++q) {
             int32_t itok = intra_toks ? intra_toks[q] : 0;
-            if (kv_quant_mode == MNEME_KV_QUANT_FP16) {
+            if (kv_quant_mode == MNEMO_KV_QUANT_FP16) {
                 sparse_gqa_attend_q_head_avx2_ex(q_ptrs[q], local_kv_idx, head_group_size, page_tokens, head_dim,
                     kq_scale, pages, num_pages, batch_k16, batch_v16, num_kv_heads, kv_head_idx, itok, o_ptrs[q]);
             } else {
@@ -1653,8 +1653,8 @@ void sparse_gqa_attend_group_avx2(
 
     const float   scale_f = (kq_scale > 0.0f) ? kq_scale : (1.0f / std::sqrt(static_cast<float>(head_dim)));
     const int32_t nb      = head_dim / 32;
-    const bool    use_q8k = (kv_quant_mode == MNEME_KV_QUANT_Q8_0 || kv_quant_mode == MNEME_KV_QUANT_K8V4);
-    const bool    use_q4v = (kv_quant_mode == MNEME_KV_QUANT_K8V4);
+    const bool    use_q8k = (kv_quant_mode == MNEMO_KV_QUANT_Q8_0 || kv_quant_mode == MNEMO_KV_QUANT_K8V4);
+    const bool    use_q4v = (kv_quant_mode == MNEMO_KV_QUANT_K8V4);
 
     float m[MAX_GQ];
     float l[MAX_GQ];
@@ -2311,4 +2311,4 @@ void walsh_hadamard_rows_fp32(const float* src, float* dst, int32_t n_rows, int3
     }
 }
 
-} // namespace mneme_kv
+} // namespace mnemo_kv

@@ -1,17 +1,39 @@
 # Updates
 
-What changed in each version of `mneme-kv`, newest first. Binaries for released versions are on the
-[Releases](https://github.com/TheRofli/mneme-kv/releases) page; v4.2 and v4.3 are on `main` and ship inside
-[`mnemonic`](https://github.com/TheRofli/mnemonic).
+What changed in each version of `mnemo-kv`, newest first. Binaries for released versions are on the
+[Releases](https://github.com/TheRofli/mnemo-kv/releases) page; v5.0.0 is the first binary release with the v4.2
+and v4.3 work, which shipped inside [`mnemonic`](https://github.com/TheRofli/mnemonic) before.
+
+## v5.0.0 - mneme-kv is now mnemo-kv
+
+*2026-12-11 · breaking: names only; the algorithm and the saved-state format are unchanged*
+
+The library takes the name of the app it was written for. Everything that carried the old name was renamed:
+
+| Before | Now |
+| --- | --- |
+| `TheRofli/mneme-kv` | `TheRofli/mnemo-kv` *(GitHub redirects the old address)* |
+| `include/mneme_kv/mneme_kv.h` | `include/mnemo_kv/mnemo_kv.h` |
+| `mneme_kv_*` functions and types, `MNEME_KV_*` constants | `mnemo_kv_*`, `MNEMO_KV_*` |
+| `mneme_kv.dll`, `mneme_kv_static.lib`, `python/mneme_kv.py`, `bench_mneme_kv.exe` | `mnemo_kv.dll`, `mnemo_kv_static.lib`, `python/mnemo_kv.py`, `bench_mnemo_kv.exe` |
+| CMake options `MNEME_KV_BUILD_TESTS` / `_BENCH` | `MNEMO_KV_BUILD_TESTS` / `_BENCH` |
+| `LLAMA_MNEME_KV*` variables of the `llama.cpp` integration | `LLAMA_MNEMO_KV*` |
+| KV slab files `mneme_kv_slab_*.bin` | `mnemo_kv_slab_*.bin` |
+
+- A state saved by v4.2 / v4.3 still loads: it starts with the same `MNKV` header.
+- [`mnemonic` v6.9.0](https://github.com/TheRofli/mnemonic/releases/tag/v6.9.0) uses the new names. It reads the KV
+  settings saved under the old names, keeps the prompt caches made before (same folders), and still removes old slab
+  files.
+- First binary release since v4.1.0: it includes state save / load (v4.2) and the prompt tiles for prefill (v4.3).
 
 ## The KV cache in three tiers in mnemonic v6.8.8
 
 *2026-12-11 · `llama.cpp` integration; no change to the library*
 
-- `mneme-kv` no longer needs every layer's KV cache. With `LLAMA_MNEME_KV_SPLIT=1` it serves the layers whose KV cache
+- `mnemo-kv` no longer needs every layer's KV cache. With `LLAMA_MNEMO_KV_SPLIT=1` it serves the layers whose KV cache
   is in RAM, and the other layers keep a `llama.cpp` cache on their device. With `-nkvo`,
-  `LLAMA_KV_GPU_LAYERS=N` keeps the KV cache of the last N layers in VRAM. Before, `mneme-kv` turned itself off as
-  soon as one layer's KV cache was offloaded. Slot save / restore writes the `mneme-kv` state and the standard layers'
+  `LLAMA_KV_GPU_LAYERS=N` keeps the KV cache of the last N layers in VRAM. Before, `mnemo-kv` turned itself off as
+  soon as one layer's KV cache was offloaded. Slot save / restore writes the `mnemo-kv` state and the standard layers'
   cells.
 - In `mnemonic`'s GPU Assist the preset's leftover VRAM now holds the KV cache of the last layers. MiniCPM5,
   tok/s by the number of 28 layers with their KV in VRAM:
@@ -32,7 +54,7 @@ What changed in each version of `mneme-kv`, newest first. Binaries for released 
 *2026-12-11 · no change to the library*
 
 - At long contexts `mnemonic`'s GPU Assist now puts the model's dense weights on the GPU and leaves the KV cache and
-  attention with `mneme-kv` in RAM and on NVMe (`llama.cpp -nkvo`), so VRAM no longer grows with the context.
+  attention with `mnemo-kv` in RAM and on NVMe (`llama.cpp -nkvo`), so VRAM no longer grows with the context.
 - Qwen4's QSA indexer cache now stays with its operations on the CPU; before, every GPU layer copied the whole index
   (63 MiB per layer at 128K) to the GPU twice per token. Measured in `mnemonic v6.8.6`, 128K context:
 
@@ -59,7 +81,7 @@ What changed in each version of `mneme-kv`, newest first. Binaries for released 
 
 *on `main`, not yet a binary release*
 
-- **Persistent KV state:** `mneme_kv_save_state` / `mneme_kv_load_state` serialize every layer (RAM pages, pages already
+- **Persistent KV state:** `mnemo_kv_save_state` / `mnemo_kv_load_state` serialize every layer (RAM pages, pages already
   evicted to the NVMe slab, the partial tail page and the Quest index) and restore it bit-exactly into a fresh engine,
   also with another slab file. Incompatible snapshots are rejected, never half-loaded. In `mnemonic` this backs
   llama-server slot save/restore and its NVMe prompt-cache tier: a 15.9K-token agent prefix is restored in ~0.2 s, and an
@@ -94,7 +116,7 @@ What changed in each version of `mneme-kv`, newest first. Binaries for released 
   Flint v1.1 at 256K 322 MiB instead of 7,168 MiB.
 - **Cosine-guarded selection reuse** (`reuse_cosine_thresh = 0.85`): selections are reused across steps and refreshed
   when the query shifts.
-- **Learned attention sinks** (`mneme_kv_step_batch_sinks_mt_fp32`) for Flint v1.1 / GPT-OSS style layers.
+- **Learned attention sinks** (`mnemo_kv_step_batch_sinks_mt_fp32`) for Flint v1.1 / GPT-OSS style layers.
 - MiniCPM5: 14.7 tok/s at 32K, 15.1 at 64K, 16.0 at 128K (live, DDR4-3200).
 - 20/20 tests.
 
@@ -102,7 +124,7 @@ What changed in each version of `mneme-kv`, newest first. Binaries for released 
 
 *2026-12-07*
 
-- **Cooperative API** (`mneme_kv_step_batch_mt_fp32`): runs on the host's worker threads, no extra OS threads.
+- **Cooperative API** (`mnemo_kv_step_batch_mt_fp32`): runs on the host's worker threads, no extra OS threads.
 - Faster AVX2 kernels (offset-binary unsigned K, two-pass block-max softmax, sparse-V skip).
 - **Selection reuse** across 4 decode steps (`step_reuse_interval = 4`), always refreshed after prefill, truncation and
   every closed page.

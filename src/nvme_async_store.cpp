@@ -1,4 +1,4 @@
-#include "mneme_kv/nvme_async_store.hpp"
+#include "mnemo_kv/nvme_async_store.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -16,7 +16,7 @@
   #include <unistd.h>
 #endif
 
-namespace mneme_kv {
+namespace mnemo_kv {
 
 void* NvmeAsyncStore::aligned_alloc_4k(size_t bytes) {
     size_t sz = (bytes + 4095ULL) & ~4095ULL;
@@ -275,4 +275,4 @@ bool NvmeAsyncStore::read_batch_sync(const std::vector<ReadReq>& reqs) {
     return last_ok_;
 }
 
-} // namespace mneme_kv
+} // namespace mnemo_kv

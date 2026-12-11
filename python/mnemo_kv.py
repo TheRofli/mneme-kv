@@ -1,5 +1,5 @@
 """
-mneme_kv.py — Zero-dependency Python ctypes binding for the C++20 mneme-kv DLL.
+mnemo_kv.py — Zero-dependency Python ctypes binding for the C++20 mnemo-kv DLL.
 Works seamlessly with NumPy arrays and PyTorch CPU tensors.
 """
 import ctypes
@@ -19,7 +19,7 @@ QUANT_Q8_0 = 1
 QUANT_K8V4 = 2
 
 
-class MnemeKVConfig(ctypes.Structure):
+class MnemoKVConfig(ctypes.Structure):
     _fields_ = [
         ("num_layers", ctypes.c_int32),
         ("num_q_heads", ctypes.c_int32),
@@ -54,7 +54,7 @@ class MnemeKVConfig(ctypes.Structure):
     ]
 
 
-class MnemeKVStats(ctypes.Structure):
+class MnemoKVStats(ctypes.Structure):
     _fields_ = [
         ("total_page_requests", ctypes.c_uint64),
         ("ram_hits", ctypes.c_uint64),
@@ -80,53 +80,54 @@ def _load_dll(dll_path=None):
     if dll_path is None:
         here = Path(__file__).resolve().parent.parent
         candidates = [
-            here / "build" / "Release" / "mneme_kv.dll",
-            here / "build" / "mneme_kv.dll",
-            here / "build" / "libmneme_kv.so",
+            here / "bin" / "mnemo_kv.dll",                 # the release zip
+            here / "build" / "Release" / "mnemo_kv.dll",
+            here / "build" / "mnemo_kv.dll",
+            here / "build" / "libmnemo_kv.so",
         ]
         for c in candidates:
             if c.exists():
                 dll_path = str(c)
                 break
         if dll_path is None:
-            raise FileNotFoundError(f"mneme_kv shared library not found in {candidates}")
+            raise FileNotFoundError(f"mnemo_kv shared library not found in {candidates}")
     lib = ctypes.CDLL(str(dll_path))
-    lib.mneme_kv_default_config.argtypes = [ctypes.POINTER(MnemeKVConfig)]
-    lib.mneme_kv_create.argtypes = [ctypes.POINTER(MnemeKVConfig)]
-    lib.mneme_kv_create.restype = ctypes.c_void_p
-    lib.mneme_kv_destroy.argtypes = [ctypes.c_void_p]
-    lib.mneme_kv_reset.argtypes = [ctypes.c_void_p]
-    lib.mneme_kv_append_token_fp32.argtypes = [
+    lib.mnemo_kv_default_config.argtypes = [ctypes.POINTER(MnemoKVConfig)]
+    lib.mnemo_kv_create.argtypes = [ctypes.POINTER(MnemoKVConfig)]
+    lib.mnemo_kv_create.restype = ctypes.c_void_p
+    lib.mnemo_kv_destroy.argtypes = [ctypes.c_void_p]
+    lib.mnemo_kv_reset.argtypes = [ctypes.c_void_p]
+    lib.mnemo_kv_append_token_fp32.argtypes = [
         ctypes.c_void_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float)
     ]
-    lib.mneme_kv_append_token_fp32.restype = ctypes.c_int
-    lib.mneme_kv_append_token_fp16.argtypes = [
+    lib.mnemo_kv_append_token_fp32.restype = ctypes.c_int
+    lib.mnemo_kv_append_token_fp16.argtypes = [
         ctypes.c_void_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(ctypes.c_uint16)
     ]
-    lib.mneme_kv_append_token_fp16.restype = ctypes.c_int
-    lib.mneme_kv_prefetch_next_mid.argtypes = [
+    lib.mnemo_kv_append_token_fp16.restype = ctypes.c_int
+    lib.mnemo_kv_prefetch_next_mid.argtypes = [
         ctypes.c_void_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_float), ctypes.c_int32,
         ctypes.POINTER(ctypes.c_float), ctypes.c_float, ctypes.c_void_p, ctypes.c_int32,
         ctypes.POINTER(ctypes.c_float),
     ]
-    lib.mneme_kv_prefetch_next_mid.restype = ctypes.c_int
-    lib.mneme_kv_attend_layer.argtypes = [
+    lib.mnemo_kv_prefetch_next_mid.restype = ctypes.c_int
+    lib.mnemo_kv_attend_layer.argtypes = [
         ctypes.c_void_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.c_int32
     ]
-    lib.mneme_kv_attend_layer.restype = ctypes.c_int
-    lib.mneme_kv_get_stats.argtypes = [ctypes.c_void_p, ctypes.POINTER(MnemeKVStats)]
-    lib.mneme_kv_seq_len.argtypes = [ctypes.c_void_p, ctypes.c_int32]
-    lib.mneme_kv_seq_len.restype = ctypes.c_int32
-    lib.mneme_kv_quantized_bytes.argtypes = [ctypes.c_int32, ctypes.c_int32, ctypes.c_int32]
-    lib.mneme_kv_quantized_bytes.restype = ctypes.c_size_t
-    lib.mneme_kv_quantize_wq.argtypes = [
+    lib.mnemo_kv_attend_layer.restype = ctypes.c_int
+    lib.mnemo_kv_get_stats.argtypes = [ctypes.c_void_p, ctypes.POINTER(MnemoKVStats)]
+    lib.mnemo_kv_seq_len.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+    lib.mnemo_kv_seq_len.restype = ctypes.c_int32
+    lib.mnemo_kv_quantized_bytes.argtypes = [ctypes.c_int32, ctypes.c_int32, ctypes.c_int32]
+    lib.mnemo_kv_quantized_bytes.restype = ctypes.c_size_t
+    lib.mnemo_kv_quantize_wq.argtypes = [
         ctypes.POINTER(ctypes.c_float), ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_void_p
     ]
-    lib.mneme_kv_quantize_wq.restype = ctypes.c_int
+    lib.mnemo_kv_quantize_wq.restype = ctypes.c_int
     return lib
 
 
-class MnemeKVCache:
+class MnemoKVCache:
     def __init__(
         self,
         num_layers=28,
@@ -151,8 +152,8 @@ class MnemeKVCache:
         dll_path=None,
     ):
         self._lib = _load_dll(dll_path)
-        self.cfg = MnemeKVConfig()
-        self._lib.mneme_kv_default_config(ctypes.byref(self.cfg))
+        self.cfg = MnemoKVConfig()
+        self._lib.mnemo_kv_default_config(ctypes.byref(self.cfg))
         self.cfg.num_layers = num_layers
         self.cfg.num_q_heads = num_q_heads
         self.cfg.num_kv_heads = num_kv_heads
@@ -174,14 +175,14 @@ class MnemeKVCache:
         self._slab_bytes = nvme_slab_path.encode("utf-8") if nvme_slab_path else None
         self.cfg.nvme_slab_path = self._slab_bytes
 
-        self._h = self._lib.mneme_kv_create(ctypes.byref(self.cfg))
+        self._h = self._lib.mnemo_kv_create(ctypes.byref(self.cfg))
         if not self._h:
-            raise RuntimeError("mneme_kv_create failed (check dimensions and NVMe path)")
+            raise RuntimeError("mnemo_kv_create failed (check dimensions and NVMe path)")
         self.hidden_size = num_q_heads * head_dim
 
     def close(self):
         if getattr(self, "_h", None):
-            self._lib.mneme_kv_destroy(self._h)
+            self._lib.mnemo_kv_destroy(self._h)
             self._h = None
 
     def __del__(self):
@@ -190,20 +191,20 @@ class MnemeKVCache:
     def quantize_wq(self, wq_fp32: np.ndarray, wq_type: int = WQ_Q4_0) -> np.ndarray:
         w = np.ascontiguousarray(wq_fp32, dtype=np.float32)
         rows, cols = w.shape
-        nbytes = self._lib.mneme_kv_quantized_bytes(rows, cols, wq_type)
+        nbytes = self._lib.mnemo_kv_quantized_bytes(rows, cols, wq_type)
         buf = np.empty(nbytes, dtype=np.uint8)
-        rc = self._lib.mneme_kv_quantize_wq(
+        rc = self._lib.mnemo_kv_quantize_wq(
             w.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), rows, cols, wq_type, buf.ctypes.data
         )
         if rc != 0:
-            raise RuntimeError(f"mneme_kv_quantize_wq failed: {rc}")
+            raise RuntimeError(f"mnemo_kv_quantize_wq failed: {rc}")
         return buf
 
     def append_token(self, layer: int, k: np.ndarray, v: np.ndarray):
         if k.dtype == np.float16 and v.dtype == np.float16:
             k16 = np.ascontiguousarray(k.view(np.uint16))
             v16 = np.ascontiguousarray(v.view(np.uint16))
-            rc = self._lib.mneme_kv_append_token_fp16(
+            rc = self._lib.mnemo_kv_append_token_fp16(
                 self._h, layer,
                 k16.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
                 v16.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
@@ -211,7 +212,7 @@ class MnemeKVCache:
         else:
             k32 = np.ascontiguousarray(k, dtype=np.float32)
             v32 = np.ascontiguousarray(v, dtype=np.float32)
-            rc = self._lib.mneme_kv_append_token_fp32(
+            rc = self._lib.mnemo_kv_append_token_fp32(
                 self._h, layer,
                 k32.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
                 v32.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
@@ -226,7 +227,7 @@ class MnemeKVCache:
         rw_ptr = np.ascontiguousarray(rms_w_next, dtype=np.float32).ctypes.data_as(ctypes.POINTER(ctypes.c_float)) if rms_w_next is not None else None
         b_ptr = np.ascontiguousarray(wq_bias, dtype=np.float32).ctypes.data_as(ctypes.POINTER(ctypes.c_float)) if wq_bias is not None else None
         wb = np.ascontiguousarray(wq_buf)
-        return self._lib.mneme_kv_prefetch_next_mid(
+        return self._lib.mnemo_kv_prefetch_next_mid(
             self._h, current_layer, hm.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             pos, rw_ptr, rms_eps, wb.ctypes.data, wq_type, b_ptr
         )
@@ -234,7 +235,7 @@ class MnemeKVCache:
     def attend(self, layer: int, q_rot: np.ndarray, dense_override: bool = False) -> np.ndarray:
         q = np.ascontiguousarray(q_rot, dtype=np.float32)
         out = np.empty(self.hidden_size, dtype=np.float32)
-        rc = self._lib.mneme_kv_attend_layer(
+        rc = self._lib.mnemo_kv_attend_layer(
             self._h, layer, q.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), int(dense_override)
         )
@@ -243,6 +244,6 @@ class MnemeKVCache:
         return out
 
     def stats(self) -> dict:
-        s = MnemeKVStats()
-        self._lib.mneme_kv_get_stats(self._h, ctypes.byref(s))
-        return {f[0]: getattr(s, f[0]) for f in MnemeKVStats._fields_}
+        s = MnemoKVStats()
+        self._lib.mnemo_kv_get_stats(self._h, ctypes.byref(s))
+        return {f[0]: getattr(s, f[0]) for f in MnemoKVStats._fields_}

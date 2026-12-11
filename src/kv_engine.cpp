@@ -1,4 +1,4 @@
-#include "mneme_kv/kv_engine.hpp"
+#include "mnemo_kv/kv_engine.hpp"
 #include <immintrin.h>
 #include <algorithm>
 #include <chrono>
@@ -13,7 +13,7 @@
   #include <windows.h>
 #endif
 
-namespace mneme_kv {
+namespace mnemo_kv {
 
 void TeamBarrier::wait(int32_t nth) {
     if (nth <= 1) return;
@@ -38,7 +38,7 @@ void TeamBarrier::wait(int32_t nth) {
     }
 }
 
-MnemeKVEngine::MnemeKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
+MnemoKVEngine::MnemoKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
     if (cfg_.num_layers <= 0 || cfg_.num_q_heads <= 0 || cfg_.num_kv_heads <= 0 ||
         cfg_.head_dim <= 0 || cfg_.page_tokens <= 0 || cfg_.max_seq_len <= 0 ||
         (cfg_.num_q_heads % cfg_.num_kv_heads) != 0 ||
@@ -77,7 +77,7 @@ MnemeKVEngine::MnemeKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
     }
 
     AdaptivePageCache::Policy init_pol = AdaptivePageCache::Policy::LRU;
-    if (cfg_.eviction_mode == MNEME_KV_EVICT_S3FIFO) {
+    if (cfg_.eviction_mode == MNEMO_KV_EVICT_S3FIFO) {
         init_pol = AdaptivePageCache::Policy::S3FIFO;
     }
     stats_.active_eviction_policy = static_cast<int32_t>(init_pol);
@@ -125,7 +125,7 @@ MnemeKVEngine::MnemeKVEngine(const EngineConfig& cfg) : cfg_(cfg) {
     valid_ = true;
 }
 
-MnemeKVEngine::~MnemeKVEngine() {
+MnemoKVEngine::~MnemoKVEngine() {
     nvme_.close();
     for (auto& layer_pools : pools_) {
         for (auto& gp : layer_pools) {
@@ -141,7 +141,7 @@ MnemeKVEngine::~MnemeKVEngine() {
     }
 }
 
-void MnemeKVEngine::drain_inflight_reads() {
+void MnemoKVEngine::drain_inflight_reads() {
     if (hybrid_nvme_ && inflight_layer_ >= 0) {
         stats_.total_io_wait_ms += nvme_.wait_read_batch();
     }
@@ -149,7 +149,7 @@ void MnemeKVEngine::drain_inflight_reads() {
     inflight_is_hint_ = false;
 }
 
-void MnemeKVEngine::reset() {
+void MnemoKVEngine::reset() {
     if (!valid_) return;
     drain_inflight_reads();
     quest_.reset();
@@ -168,7 +168,7 @@ void MnemeKVEngine::reset() {
     reset_stats();
 }
 
-void MnemeKVEngine::reset_stats() {
+void MnemoKVEngine::reset_stats() {
     int32_t pol = stats_.active_eviction_policy;
     std::memset(&stats_, 0, sizeof(stats_));
     stats_.active_eviction_policy = pol;
@@ -176,7 +176,7 @@ void MnemeKVEngine::reset_stats() {
     sparse_select_pages_sum_ = 0;
 }
 
-int MnemeKVEngine::truncate(int32_t new_seq_len) {
+int MnemoKVEngine::truncate(int32_t new_seq_len) {
     if (!valid_) return -1;
     if (new_seq_len <= 0) {
         reset();
@@ -189,7 +189,7 @@ int MnemeKVEngine::truncate(int32_t new_seq_len) {
     return 0;
 }
 
-int MnemeKVEngine::truncate_layer(int32_t layer, int32_t new_seq_len) {
+int MnemoKVEngine::truncate_layer(int32_t layer, int32_t new_seq_len) {
     if (!valid_ || layer < 0 || layer >= cfg_.num_layers) return -1;
     if (new_seq_len < 0) new_seq_len = 0;
 
@@ -311,7 +311,7 @@ int MnemeKVEngine::truncate_layer(int32_t layer, int32_t new_seq_len) {
     return 0;
 }
 
-int32_t MnemeKVEngine::compute_budget_pages(int32_t num_complete_pages) const {
+int32_t MnemoKVEngine::compute_budget_pages(int32_t num_complete_pages) const {
     int32_t min_p = cfg_.sink_pages + cfg_.recent_pages + 2;
     int32_t b = static_cast<int32_t>(std::lround(num_complete_pages * cfg_.attn_budget_frac));
     if (cfg_.max_budget_pages > 0) {
@@ -320,8 +320,8 @@ int32_t MnemeKVEngine::compute_budget_pages(int32_t num_complete_pages) const {
     return std::max(min_p, b);
 }
 
-void MnemeKVEngine::update_auto_policy(int32_t layer, int32_t num_complete_pages) {
-    if (cfg_.eviction_mode != MNEME_KV_EVICT_AUTO || !hybrid_nvme_) return;
+void MnemoKVEngine::update_auto_policy(int32_t layer, int32_t num_complete_pages) {
+    if (cfg_.eviction_mode != MNEMO_KV_EVICT_AUTO || !hybrid_nvme_) return;
     int32_t budget_p = compute_budget_pages(num_complete_pages);
     int32_t ram_cap  = pools_[layer][0].cache.capacity();
     auto target = (ram_cap >= static_cast<int32_t>(std::ceil(budget_p * 1.25f)))
@@ -333,7 +333,7 @@ void MnemeKVEngine::update_auto_policy(int32_t layer, int32_t num_complete_pages
     stats_.active_eviction_policy = static_cast<int32_t>(target);
 }
 
-void MnemeKVEngine::flush_page_if_needed(int32_t layer, int32_t group, int32_t page_id, int32_t slot_id) {
+void MnemoKVEngine::flush_page_if_needed(int32_t layer, int32_t group, int32_t page_id, int32_t slot_id) {
     if (!hybrid_nvme_ || page_id < 0) return;
     auto& gp = pools_[layer][group];
     if (gp.on_disk[page_id]) return; // Immutable page already persisted on NVMe! Zero write amplification!
@@ -347,7 +347,7 @@ void MnemeKVEngine::flush_page_if_needed(int32_t layer, int32_t group, int32_t p
     }
 }
 
-int MnemeKVEngine::append_token_fp16(int32_t layer, const uint16_t* k_fp16, const uint16_t* v_fp16) {
+int MnemoKVEngine::append_token_fp16(int32_t layer, const uint16_t* k_fp16, const uint16_t* v_fp16) {
     if (!valid_ || layer < 0 || layer >= cfg_.num_layers) return -1;
     int32_t pos = seq_len_[layer];
     if (pos >= cfg_.max_seq_len) return -2;
@@ -421,7 +421,7 @@ int MnemeKVEngine::append_token_fp16(int32_t layer, const uint16_t* k_fp16, cons
     return 0;
 }
 
-int MnemeKVEngine::append_token_fp32(int32_t layer, const float* k_fp32, const float* v_fp32) {
+int MnemoKVEngine::append_token_fp32(int32_t layer, const float* k_fp32, const float* v_fp32) {
     if (!valid_) return -1;
     int32_t elems = cfg_.num_kv_heads * cfg_.head_dim;
     fp32_to_fp16_vec(k_fp32, scratch_k16_.data(), elems);
@@ -429,7 +429,7 @@ int MnemeKVEngine::append_token_fp32(int32_t layer, const float* k_fp32, const f
     return append_token_fp16(layer, scratch_k16_.data(), scratch_v16_.data());
 }
 
-int MnemeKVEngine::prefetch_next_mid(
+int MnemoKVEngine::prefetch_next_mid(
     int32_t current_layer,
     const float* h_mid_fp32,
     int32_t pos,
@@ -457,7 +457,7 @@ int MnemeKVEngine::prefetch_next_mid(
     return prefetch_next_from_q(next_layer, scratch_q_.data());
 }
 
-int MnemeKVEngine::prefetch_next_from_q(int32_t next_layer, const float* q_hat_rot_fp32) {
+int MnemoKVEngine::prefetch_next_from_q(int32_t next_layer, const float* q_hat_rot_fp32) {
     if (!valid_ || next_layer < 0 || next_layer >= cfg_.num_layers) return 0;
 
     drain_inflight_reads();
@@ -529,7 +529,7 @@ int MnemeKVEngine::prefetch_next_from_q(int32_t next_layer, const float* q_hat_r
     return static_cast<int>(io_reqs.size());
 }
 
-int MnemeKVEngine::prefetch_next_cross_step(int32_t current_layer) {
+int MnemoKVEngine::prefetch_next_cross_step(int32_t current_layer) {
     if (!valid_ || !hybrid_nvme_) return 0;
     int32_t next_layer = current_layer + 1;
     if (next_layer < 0 || next_layer >= cfg_.num_layers) return 0;
@@ -614,7 +614,7 @@ int MnemeKVEngine::prefetch_next_cross_step(int32_t current_layer) {
     return static_cast<int>(io_reqs.size());
 }
 
-int MnemeKVEngine::attend_layer(
+int MnemoKVEngine::attend_layer(
     int32_t layer,
     const float* q_rot_fp32,
     float* out_fp32,
@@ -766,7 +766,7 @@ int MnemeKVEngine::attend_layer(
     return 0;
 }
 
-int MnemeKVEngine::step_batch_fp32(
+int MnemoKVEngine::step_batch_fp32(
     int32_t layer,
     int32_t pos0,
     int32_t n_tokens,
@@ -780,7 +780,7 @@ int MnemeKVEngine::step_batch_fp32(
     return step_batch_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, nullptr, 0);
 }
 
-int MnemeKVEngine::step_batch_qsa_fp32(
+int MnemoKVEngine::step_batch_qsa_fp32(
     int32_t layer,
     int32_t pos0,
     int32_t n_tokens,
@@ -796,7 +796,7 @@ int MnemeKVEngine::step_batch_qsa_fp32(
     return step_batch_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok);
 }
 
-int MnemeKVEngine::step_batch_mt_fp32(
+int MnemoKVEngine::step_batch_mt_fp32(
     int32_t layer,
     int32_t pos0,
     int32_t n_tokens,
@@ -812,7 +812,7 @@ int MnemeKVEngine::step_batch_mt_fp32(
     return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, nullptr, 0, nullptr, ith, nth);
 }
 
-int MnemeKVEngine::step_batch_qsa_mt_fp32(
+int MnemoKVEngine::step_batch_qsa_mt_fp32(
     int32_t layer,
     int32_t pos0,
     int32_t n_tokens,
@@ -830,7 +830,7 @@ int MnemeKVEngine::step_batch_qsa_mt_fp32(
     return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, sel_cells, n_sel_per_tok, nullptr, ith, nth);
 }
 
-int MnemeKVEngine::step_batch_sinks_mt_fp32(
+int MnemoKVEngine::step_batch_sinks_mt_fp32(
     int32_t layer,
     int32_t pos0,
     int32_t n_tokens,
@@ -847,7 +847,7 @@ int MnemeKVEngine::step_batch_sinks_mt_fp32(
     return step_batch_mt_impl(layer, pos0, n_tokens, q_rot_fp32, k_rot_fp32, v_fp32, out_fp32, kq_scale, dense_threshold, nullptr, 0, attn_sinks_fp32, ith, nth);
 }
 
-void MnemeKVEngine::build_peak_first_spans(
+void MnemoKVEngine::build_peak_first_spans(
     int32_t layer,
     int32_t prior_complete,
     int32_t prior_tail,
@@ -901,7 +901,7 @@ void MnemeKVEngine::build_peak_first_spans(
     }
 }
 
-void MnemeKVEngine::run_attend_worker(
+void MnemoKVEngine::run_attend_worker(
     int32_t n_tokens,
     const float* q_rot_fp32,
     float* out_fp32,
@@ -1002,7 +1002,7 @@ void MnemeKVEngine::run_attend_worker(
     }
 }
 
-int MnemeKVEngine::step_batch_mt_impl(
+int MnemoKVEngine::step_batch_mt_impl(
     int32_t layer,
     int32_t pos0,
     int32_t n_tokens,
@@ -1375,7 +1375,7 @@ int MnemeKVEngine::step_batch_mt_impl(
     return mt_rc_;
 }
 
-int MnemeKVEngine::step_batch_impl(
+int MnemoKVEngine::step_batch_impl(
     int32_t layer,
     int32_t pos0,
     int32_t n_tokens,
@@ -1716,7 +1716,7 @@ template <class T> inline void put(std::vector<uint8_t>& o, const T& v) {
 }
 }
 
-int MnemeKVEngine::save_state(std::vector<uint8_t>& out) {
+int MnemoKVEngine::save_state(std::vector<uint8_t>& out) {
     if (!valid_) return -1;
     drain_inflight_reads();
     StateHeader h{};
@@ -1766,7 +1766,7 @@ int MnemeKVEngine::save_state(std::vector<uint8_t>& out) {
     return 0;
 }
 
-int MnemeKVEngine::load_state(const uint8_t* data, size_t size) {
+int MnemoKVEngine::load_state(const uint8_t* data, size_t size) {
     if (!valid_) return -1;
     if (size < sizeof(StateHeader)) return -2;
     StateHeader h{};
@@ -1810,4 +1810,4 @@ int MnemeKVEngine::load_state(const uint8_t* data, size_t size) {
     return (p == end) ? 0 : -11;
 }
 
-} // namespace mneme_kv
+} // namespace mnemo_kv
